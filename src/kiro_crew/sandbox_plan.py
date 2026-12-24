@@ -289,6 +289,9 @@ class PlanHost:
     operator_readonly_probes: tuple[CarveoutProbe, ...] = ()
     #: The operator's ``agent.sandbox_readonly_exceptions``, probed the same way.
     operator_exception_probes: tuple[CarveoutProbe, ...] = ()
+    #: The installed apps' ``data/`` folders (canonical), whose exception keeps every
+    #: mount below it as it was. The plan keeps only those it accepted as exceptions.
+    app_data_dirs: tuple[str, ...] = ()
     #: Namespace only: for each operator read-only entry, by its canonical spelling, the
     #: parents this uid could rename. The plan pins those of the entries it ACCEPTS, so
     #: an entry it refuses pins nothing.
@@ -506,6 +509,9 @@ class ConfinementPlan:
     operator_readonly: tuple[str, ...] = ()
     #: The operator's write exceptions, each inside one of :attr:`operator_readonly`.
     operator_writable: tuple[str, ...] = ()
+    #: The :attr:`operator_writable` entries that are an installed app's ``data/``: a
+    #: filesystem mounted below one is left as it was, not sealed read-only with the app.
+    app_data_open: tuple[str, ...] = ()
     #: Seatbelt only: each operator read-only directory and its ancestors, denied as
     #: literal writes so a rename of a parent cannot move the tree out from under its
     #: path-based rule. On Linux a bind mount moves with its directory, and the parents
@@ -1033,6 +1039,17 @@ def path_ancestor_guards(paths: Iterable[str]) -> list[str]:
     return list(guards)
 
 
+def _inside_app_data(path: str, app_data_dirs: Iterable[str]) -> bool:
+    """Whether *path* lies strictly inside one of the installed apps' ``data/`` folders.
+
+    Only an app's own leaf (a retained record's mask or read-only folder) can sit there:
+    ``app_tree_layer`` gives no ``data/`` exception to an app whose ``data/`` holds any
+    other crew rule. Such a leaf refuses no exception: both renderers apply the operator
+    layer first, so its rule lands on top, as for ``unguarded``.
+    """
+    return any(path != d and path_within(path, d) for d in app_data_dirs)
+
+
 def operator_readonly_layer(
     readonly_probes: tuple[CarveoutProbe, ...],
     exception_probes: tuple[CarveoutProbe, ...],
@@ -1434,8 +1451,12 @@ def _namespace_plan(
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=[path for path in kept + unhidden if path not in unguarded]
-        + exception_guards
+        crew_subtree_guards=[
+            path
+            for path in kept + unhidden
+            if path not in unguarded and not _inside_app_data(path, host.app_data_dirs)
+        ]
+        + [p for p in exception_guards if not _inside_app_data(p, host.app_data_dirs)]
         + ([os.path.join(home, ".ssh")] if hide_ssh else []),
         crew_literal_guards=tier_files,
         protected_roots=stand_in_roots(host.uid),
@@ -1578,6 +1599,7 @@ def _namespace_plan(
         config_file_display=host.config_file_display,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         mask_parent_pins=host.mask_parent_pins,
         bus_sockets=tuple(dict.fromkeys(host.session_bus_sockets)),
         session_services_kept=host.session_services_kept,
@@ -1796,12 +1818,21 @@ def _seatbelt_plan(
     operator_readonly, operator_writable, operator_refusals = operator_readonly_layer(
         host.operator_readonly_probes,
         host.operator_exception_probes,
-        crew_subtree_guards=[t for t in masked_targets if t not in host.moved_store_dirs]
-        + exception_guards
+        crew_subtree_guards=[
+            t
+            for t in masked_targets
+            if t not in host.moved_store_dirs and not _inside_app_data(t, host.app_data_dirs)
+        ]
+        + [p for p in exception_guards if not _inside_app_data(p, host.app_data_dirs)]
         + [path for path in caller_targets if path not in sealed_files]
         + runtime_parents
         + ([ssh_dir] if hide_ssh else []),
-        crew_literal_guards=operator_ancestor_guards + home_files,
+        # A mask's ancestor at or inside an app's ``data/`` is rendered after the layer too.
+        crew_literal_guards=[
+            g
+            for g in operator_ancestor_guards + home_files
+            if not any(path_within(g, d) for d in host.app_data_dirs)
+        ],
         protected_roots=[],
         canonical_only=False,
     )
@@ -1838,6 +1869,7 @@ def _seatbelt_plan(
         sealed_socket_patterns=host.sealed_socket_patterns,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
+        app_data_open=tuple(d for d in operator_writable if d in host.app_data_dirs),
         operator_ancestor_guards=tuple(path_ancestor_guards(operator_readonly)),
     )
 
@@ -1952,6 +1984,8 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
         payload["operator_readonly_dirs"] = list(plan.operator_readonly)
     if plan.operator_writable:
         payload["operator_writable_dirs"] = list(plan.operator_writable)
+    if plan.app_data_open:
+        payload["app_data_open"] = list(plan.app_data_open)
     # Only on a host with a session bus to hide, so a host without one renders the
     # launcher it rendered before, byte for byte.
     if plan.bus_sockets:

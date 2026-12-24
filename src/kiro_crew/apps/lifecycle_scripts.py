@@ -73,8 +73,15 @@ async def run_lifecycle_script(
         logger.warning("Refusing app %s lifecycle action %s: %s", app_name, action, denied)
         return {"output": denied, "failed": True, "denied": True}
 
-    if not await asyncio.to_thread(app_root.is_dir):
+    # Both checks in one worker call: a stalled app filesystem must not stall the loop.
+    is_dir, is_link = await asyncio.to_thread(
+        lambda: (app_root.is_dir(), platform_compat.is_link_or_junction(app_root))
+    )
+    if not is_dir:
         return {"output": f"app directory not found: {app_root}", "failed": True}
+    # A linked app folder would hand this script the write carve-out for its target.
+    if is_link:
+        return {"output": f"app directory is a link: {app_root}", "failed": True}
 
     # Native-Windows policy: these lifecycle hooks are a POSIX-only capability.
     # ``run_lifecycle_script`` runs ``onEnable`` / ``onDisable`` / ``onUninstall``
@@ -105,6 +112,9 @@ async def run_lifecycle_script(
         mode="standard",
         _prepare=wrap_argv,
         extra_hidden_dirs=await asyncio.to_thread(app_backend_secret_mask_targets),
+        # The one app folder this script writes (``node_modules``, ``.venv``); every
+        # app's folder is read-only to a sandboxed spawn (``sandbox_app_seal``).
+        extra_writable_dirs=(str(app_root),),
     )
     sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
     env = minimal_env(NONINTERACTIVE="1")

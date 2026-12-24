@@ -1079,6 +1079,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                     # Lifecycle scripts (postinstall) are third-party code: no gateway
                     # secret file and no audit signing key.
                     extra_hidden_dirs=app_setup_mask_targets(),
+                    # The one app folder this install writes; every app's folder is
+                    # read-only to a sandboxed spawn (``sandbox_app_seal``).
+                    extra_writable_dirs=(str(root),),
                 )
                 sandboxed_npm = cgroup_scope_argv(sandboxed_npm)  # cgroup DoS ceiling
                 npm_path = _npm_child_path(node_bin, install_env.get("PATH", ""))
