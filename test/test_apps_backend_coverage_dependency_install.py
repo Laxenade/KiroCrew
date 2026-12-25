@@ -1758,9 +1758,6 @@ class TestBundledPipWheel:
             bmod._start_app_backend_body("deps-haspip", _manifest("server.py"))
         assert len(pip_env) == 1
         assert "PYTHONPATH" not in pip_env[0], pip_env
-        # The pip child runs with the app folder writable, so it reads no pip config
-        # file a sandboxed shell could have written under HOME.
-        assert pip_env[0]["PIP_CONFIG_FILE"] == os.devnull, pip_env
 
     def test_no_wheel_to_fall_back_on_is_none(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -33,6 +33,7 @@ from kiro_crew.apps.interpreter import app_deps_dir
 from kiro_crew.apps.manager import _DEPS_STAGING_SWEEP_RE
 from kiro_crew.apps.manifest import REQUIREMENTS_TXT_MAX_BYTES, requirements_in_tree
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 from kiro_crew.apps.setup_mask import app_setup_mask_targets
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.sandbox import (
@@ -820,9 +821,6 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
             # transaction races the window.
             staging = deps_dir.parent / f"{_DEPS_STAGING_NAME}-{os.getpid()}-{os.urandom(4).hex()}"
             _env = minimal_env()  # don't leak secrets to pip subprocesses
-            # A sandboxed shell can write pip's config files under HOME, and this pip
-            # runs with the app folder writable, so it reads none of them.
-            _env["PIP_CONFIG_FILE"] = os.devnull
             _pip_wheel = _bundled_pip_wheel()
             if _pip_wheel is not None:
                 _env["PYTHONPATH"] = os.pathsep.join(
@@ -953,6 +951,8 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 with (
                     tempfile.TemporaryFile() as _pipbuf,
                     _capped_spill(_pipbuf, _DEPS_SPILL_HARD_CAP),
+                    # This pip writes the app folder: no user config a shell wrote.
+                    isolated_user_config(_env) as _user_cfg,
                 ):
                     try:
                         run_limited(
@@ -961,7 +961,7 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                             stdout=subprocess.DEVNULL,
                             stderr=_pipbuf,
                             timeout=60,
-                            env=_env,
+                            env={**_env, **_user_cfg},
                             cwd=str(root),
                         )
                     except subprocess.CalledProcessError as _pip_exc:

@@ -15,6 +15,8 @@ checked; no sandbox and no process runs.
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -154,3 +156,62 @@ class TestTheNpmInstallEnvHoldsNoBackendOnlySecret:
         assert _PROXY_SECRET not in install_envs[0]
         assert _ORIGIN_PROOF not in install_envs[0]
         assert install_envs[0]["NODE_ENV"] == "production"
+
+
+def _assert_no_user_config(env: dict[str, str], real_home: str) -> None:
+    """The spawn writes its app folder, so it reads no config a shell wrote under HOME,
+    while system config (no ``PIP_CONFIG_FILE`` override) and the caches stay."""
+    assert env["HOME"] != real_home and os.listdir(env["HOME"]) == [".npmrc"], env
+    assert env["XDG_CONFIG_HOME"] != real_home and os.listdir(env["XDG_CONFIG_HOME"]) == []
+    assert open(env["npm_config_userconfig"], encoding="utf-8").read() == ""
+    assert env["PYTHONNOUSERSITE"] == "1"
+    assert "PIP_CONFIG_FILE" not in env, "system pip.conf must still apply"
+    assert env["npm_config_cache"] == os.path.join(real_home, ".npm")
+    if sys.platform == "darwin":
+        assert env["PIP_CACHE_DIR"] == os.path.join(real_home, "Library", "Caches", "pip")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX cache layout")
+class TestInstallSpawnsReadNoUserConfig:
+    def test_the_npm_install_reads_no_user_config(
+        self, spawn_root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (spawn_root / "server.js").write_text("// noop\n")
+        (spawn_root / "package.json").write_text(json.dumps({"name": "x"}))
+        monkeypatch.setattr(bmod, "_find_node_binary", lambda: "/usr/bin/node")
+        monkeypatch.setattr(bmod, "_find_npm_binary", lambda: "/usr/bin/npm")
+        seen: list[dict[str, str]] = []
+
+        def _run(argv: Any, **kwargs: Any) -> Any:
+            if "install" in argv:
+                _assert_no_user_config(kwargs["env"], str(tmp_path / "home"))
+                seen.append(kwargs["env"])
+            return SimpleNamespace(returncode=0, stdout="")
+
+        monkeypatch.setattr(bmod, "run_limited", _run)
+        _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("nodeapp", _manifest("server.js"))
+        assert len(seen) == 1
+        assert not os.path.exists(seen[0]["HOME"]), "the fresh HOME is removed after"
+
+    def test_the_pip_install_reads_no_user_config(
+        self, spawn_root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (spawn_root / "server.py").write_text("x = 1\n")
+        (spawn_root / "requirements.txt").write_bytes(b"requests\n")
+        seen: list[dict[str, str]] = []
+
+        def _run(argv: Any, **kwargs: Any) -> Any:
+            if "pip" in argv:
+                _assert_no_user_config(kwargs["env"], str(tmp_path / "home"))
+                seen.append(kwargs["env"])
+            return SimpleNamespace(returncode=0, stdout="")
+
+        monkeypatch.setattr(bmod, "run_limited", _run)
+        _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("pyapp", _manifest("server.py"))
+        assert len(seen) == 1

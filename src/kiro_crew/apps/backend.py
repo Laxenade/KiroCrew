@@ -46,6 +46,7 @@ from kiro_crew.apps.interpreter import app_deps_dir, path_command_is_abi_matched
 from kiro_crew.apps.manager import app_dir, get_app_manifest
 from kiro_crew.apps.manifest import file_entry_point_refusal, is_module_style_entry_point
 from kiro_crew.apps.registry import minimal_env
+from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 from kiro_crew.apps.setup_mask import app_setup_mask_targets, sel_key_locations
 from kiro_crew.config.loader import config_dir
 from kiro_crew.constants import (
@@ -1085,13 +1086,14 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 )
                 sandboxed_npm = cgroup_scope_argv(sandboxed_npm)  # cgroup DoS ceiling
                 npm_path = _npm_child_path(node_bin, install_env.get("PATH", ""))
-                npm_run = run_limited(
-                    sandboxed_npm,
-                    cwd=str(pkg_dir),
-                    env={**install_env, "NODE_ENV": "production", "PATH": npm_path},
-                    capture_output=True,
-                    timeout=120,
-                )
+                with isolated_user_config(install_env) as user_cfg:  # no ~/.npmrc a shell wrote
+                    npm_run = run_limited(
+                        sandboxed_npm,
+                        cwd=str(pkg_dir),
+                        env={**install_env, **user_cfg, "NODE_ENV": "production", "PATH": npm_path},
+                        capture_output=True,
+                        timeout=120,
+                    )
             except Exception as exc:
                 logger.warning(
                     "Failed to install npm deps for app %s in %s: %s", app_name, pkg_dir, exc

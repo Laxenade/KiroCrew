@@ -301,6 +301,37 @@ def isolated_git_home():
 
 
 @contextlib.contextmanager
+def isolated_user_config(env: dict[str, str]):
+    """Yield env keys that keep a spawn off the user-level config under the real ``HOME``.
+
+    For a spawn that may write its own app folder (``npm install``, a lifecycle
+    script, pip provisioning): a sandboxed shell can write ``~/.npmrc``, the user
+    ``pip.conf`` and a user-site ``.pth``, and that spawn would run what they name.
+    ``HOME`` and ``XDG_CONFIG_HOME`` move to fresh empty folders (removed after the
+    block), npm's user config is an empty file there, and Python skips the user site.
+    System config (``/etc/pip.conf``, npm's global ``npmrc``) still applies, and the
+    npm and pip caches stay where the real ``HOME`` puts them.
+    """
+    home = env.get("HOME") or os.path.expanduser("~")
+    with isolated_git_home() as fresh:
+        npmrc = os.path.join(fresh["HOME"], ".npmrc")
+        with open(npmrc, "x", encoding="utf-8"):
+            pass
+        fresh.update(PYTHONNOUSERSITE="1", npm_config_userconfig=npmrc)
+        # Windows keeps both caches under LOCALAPPDATA, which a HOME change does not move.
+        # shortcut: pip on Windows reads its user config from APPDATA, which stays; move
+        # it too if the Windows sandbox ever lets a shell write APPDATA but not the app.
+        if platform_compat.IS_POSIX:
+            if sys.platform == "darwin":
+                cache = os.path.join(home, "Library", "Caches")
+            else:
+                cache = env.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
+            fresh.update(PIP_CACHE_DIR=os.path.join(cache, "pip"))
+            fresh.update(npm_config_cache=os.path.join(home, ".npm"))
+        yield fresh
+
+
+@contextlib.contextmanager
 def transfer_home(owner_designated: bool):
     """The HOME/XDG overlay for a network TRANSFER, by credential posture.
 

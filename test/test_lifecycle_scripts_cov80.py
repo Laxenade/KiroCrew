@@ -170,6 +170,29 @@ async def test_extra_env_is_merged_into_the_minimal_env(admit, tmp_path) -> None
 
 
 @pytest.mark.asyncio
+async def test_the_script_reads_no_user_config_a_shell_could_write(
+    admit, tmp_path, monkeypatch
+) -> None:
+    """The script writes its app folder, so ``~/.npmrc``, the user ``pip.conf`` and a
+    user-site ``.pth`` are out of reach; system config is not overridden."""
+    import os
+
+    (tmp_path / "demo-app").mkdir()
+    real_home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(real_home))
+    calls = admit(_Process(output=b"ok\n"))
+    await lifecycle_scripts.run_lifecycle_script(
+        "demo-app", "echo ok", extra_env={"HOME": str(real_home)}
+    )
+    env = calls[0]["kwargs"]["env"]
+    assert env["HOME"] != str(real_home) and env["XDG_CONFIG_HOME"] != str(real_home)
+    assert env["npm_config_userconfig"].startswith(env["HOME"])
+    assert env["PYTHONNOUSERSITE"] == "1"
+    assert "PIP_CONFIG_FILE" not in env
+    assert not os.path.exists(env["HOME"]), "the fresh HOME is removed after the script"
+
+
+@pytest.mark.asyncio
 async def test_output_is_tail_trimmed_to_twenty_lines(admit, tmp_path) -> None:
     (tmp_path / "demo-app").mkdir()
     admit(_Process(output=("\n".join(f"line{i}" for i in range(30)) + "\n").encode()))

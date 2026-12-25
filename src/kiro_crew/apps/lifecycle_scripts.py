@@ -22,6 +22,7 @@ prevent.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from typing import Any
@@ -31,6 +32,7 @@ from kiro_crew.apps.execution import app_execution_denied
 from kiro_crew.apps.manager import apps_dir
 from kiro_crew.apps.registry import NATIVE_WINDOWS_HOOK_REFUSAL, minimal_env
 from kiro_crew.apps.registry_pipeline.checkout import _kill_process_group
+from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
     cgroup_scope_argv,
@@ -120,6 +122,9 @@ async def run_lifecycle_script(
     env = minimal_env(NONINTERACTIVE="1")
     if extra_env:
         env.update(extra_env)
+    # The script writes its app folder: it reads no user config a sandboxed shell wrote.
+    user_cfg = contextlib.ExitStack()
+    env.update(user_cfg.enter_context(isolated_user_config(env)))
     try:
         # Process-group isolation for timeout tree-kill. Pass both flags explicitly
         # (NOT **dict unpack — breaks mypy's Popen overload resolution on the build
@@ -160,6 +165,7 @@ async def run_lifecycle_script(
                 await platform_compat.kill_and_reap(proc)
             raise
     finally:
+        user_cfg.close()
         if cleanup:
             try:
                 os.unlink(cleanup)
