@@ -1050,6 +1050,40 @@ def _inside_app_data(path: str, app_data_dirs: Iterable[str]) -> bool:
     return any(path != d and path_within(path, d) for d in app_data_dirs)
 
 
+def accepted_readonly_probes(
+    readonly_probes: Iterable[CarveoutProbe], protected_roots: Iterable[str]
+) -> tuple[list[CarveoutProbe], list[Refusal]]:
+    """The read-only entries :func:`operator_readonly_layer` applies, and its refusals.
+
+    An entry is refused when it is not an absolute existing directory, is ``/``, or
+    holds one of *protected_roots*, in either spelling.
+    """
+    accepted: list[CarveoutProbe] = []
+    refusals: list[Refusal] = []
+    roots = [os.path.normpath(root) for root in protected_roots]
+    for probe in readonly_probes:
+        if not probe.raw or not os.path.isabs(probe.lexical):
+            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_ABSOLUTE, (probe.raw,)))
+            continue
+        if not probe.is_dir:
+            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_A_DIRECTORY, (probe.raw,)))
+            continue
+        refusal: str | None = None
+        for spelling in dict.fromkeys((probe.lexical, probe.canonical)):
+            if spelling == os.sep:
+                refusal = "the whole filesystem cannot be made read-only; name a narrower directory"
+                break
+            held = next((root for root in roots if path_within(root, spelling)), None)
+            if held is not None:
+                refusal = f"it holds {held!r}, where the sandbox places its masks"
+                break
+        if refusal:
+            refusals.append(Refusal("operator", OPERATOR_READONLY_REFUSED, (probe.raw, refusal)))
+            continue
+        accepted.append(probe)
+    return accepted, refusals
+
+
 def operator_readonly_layer(
     readonly_probes: tuple[CarveoutProbe, ...],
     exception_probes: tuple[CarveoutProbe, ...],
@@ -1087,34 +1121,13 @@ def operator_readonly_layer(
     matches paths, so it keeps both spellings. Returns ``(readonly, writable,
     refusals)``.
     """
+    accepted, refusals = accepted_readonly_probes(readonly_probes, protected_roots)
     readonly: list[str] = []
     validated: list[str] = []
-    accepted: list[CarveoutProbe] = []
-    refusals: list[Refusal] = []
-    roots = [os.path.normpath(root) for root in protected_roots]
-    for probe in readonly_probes:
-        if not probe.raw or not os.path.isabs(probe.lexical):
-            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_ABSOLUTE, (probe.raw,)))
-            continue
-        if not probe.is_dir:
-            refusals.append(Refusal("operator", OPERATOR_READONLY_NOT_A_DIRECTORY, (probe.raw,)))
-            continue
+    for probe in accepted:
         spellings = list(dict.fromkeys((probe.lexical, probe.canonical)))
-        refusal: str | None = None
-        for spelling in spellings:
-            if spelling == os.sep:
-                refusal = "the whole filesystem cannot be made read-only; name a narrower directory"
-                break
-            held = next((root for root in roots if path_within(root, spelling)), None)
-            if held is not None:
-                refusal = f"it holds {held!r}, where the sandbox places its masks"
-                break
-        if refusal:
-            refusals.append(Refusal("operator", OPERATOR_READONLY_REFUSED, (probe.raw, refusal)))
-            continue
         readonly.extend([probe.canonical] if canonical_only else spellings)
         validated.extend(spellings)
-        accepted.append(probe)
     readonly = list(dict.fromkeys(readonly))
     guards = {os.path.normpath(path) for path in crew_subtree_guards}
     carveable = [path for path in dict.fromkeys(validated) if path not in guards]

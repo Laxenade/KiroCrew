@@ -282,6 +282,31 @@ def test_a_stale_operator_exception_inside_an_app_does_not_reopen_its_code(
 
 
 @BOTH
+def test_an_exception_under_a_refused_operator_rule_does_not_reopen_app_code(
+    crew: Path, backend: str
+) -> None:
+    """``/`` is refused, so it holds no exception, even one the app seal would hold."""
+    from kiro_crew.config.loader_locations import config_path
+
+    a = _app(crew, "alpha")
+    config_path().parent.mkdir(parents=True, exist_ok=True)
+    config_path().write_text(
+        json.dumps(
+            {
+                "agent": {
+                    "sandbox_readonly_paths": ["/"],
+                    "sandbox_readonly_exceptions": [str(a / "backend")],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    plan = sandbox._spawn_plan(backend, "standard")
+    assert a.as_posix() in plan.operator_readonly
+    assert (a / "backend").as_posix() not in plan.operator_writable
+
+
+@BOTH
 def test_an_operator_exception_under_the_operators_own_rule_still_applies(
     crew: Path, backend: str
 ) -> None:

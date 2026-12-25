@@ -918,26 +918,34 @@ def _live_plan_host(
         sandbox_plan.stand_in_roots(uid) if namespace else (),
     )
 
-    # The plan accepts an exception inside ANY read-only entry, so an operator exception
-    # that only the generated app seal holds (one left behind when its own entry was
-    # removed) would re-open app code. Judge it against the operator's entries alone.
+    # The plan accepts an exception inside ANY accepted read-only entry, so an operator
+    # exception that only the generated app seal holds (its own entry removed, or one the
+    # plan refuses such as ``/``) would re-open app code. Judge it against the operator
+    # entries the plan accepts, before the app seal joins them.
     def _spellings(path: str) -> tuple[str, ...]:
         normal = os.path.normpath(path)
         return tuple(dict.fromkeys((normal, os.path.realpath(normal))))
 
-    def _held(path: str, entries: tuple[str, ...]) -> bool:
+    accepted_operator, _refused = sandbox_plan.accepted_readonly_probes(
+        _operator_layer_probes(operator_paths, keep_unprobeable=True),
+        sandbox_plan.stand_in_roots(uid) if namespace else (),
+    )
+    operator_roots = tuple(
+        root for probe in accepted_operator for root in (probe.lexical, probe.canonical)
+    )
+
+    def _held(path: str, roots: Iterable[str]) -> bool:
         return any(
-            sandbox_plan.path_within(spelling, root)
+            sandbox_plan.path_within(spelling, os.path.normpath(root))
             for spelling in _spellings(path)
-            for entry in entries
-            for root in _spellings(entry)
+            for root in roots
         )
 
-    configured_paths = tuple(p for p in operator_paths if os.path.isabs(p))
+    app_roots = tuple(root for entry in app_paths for root in _spellings(entry))
     operator_exceptions = tuple(
         e
         for e in operator_exceptions
-        if not os.path.isabs(e) or _held(e, configured_paths) or not _held(e, app_paths)
+        if not os.path.isabs(e) or _held(e, operator_roots) or not _held(e, app_roots)
     )
     operator_paths = (*operator_paths, *app_paths)
     operator_exceptions = (*operator_exceptions, *app_exceptions)
