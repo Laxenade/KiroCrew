@@ -263,6 +263,49 @@ def test_an_operator_read_only_rule_over_the_apps_keeps_every_data_folder_read_o
 
 
 @BOTH
+def test_a_stale_operator_exception_inside_an_app_does_not_reopen_its_code(
+    crew: Path, backend: str
+) -> None:
+    """Only the operator's own entries can hold the operator's exceptions."""
+    from kiro_crew.config.loader_locations import config_path
+
+    a = _app(crew, "alpha")
+    config_path().parent.mkdir(parents=True, exist_ok=True)
+    config_path().write_text(
+        json.dumps({"agent": {"sandbox_readonly_exceptions": [str(a / "backend")]}}),
+        encoding="utf-8",
+    )
+    plan = sandbox._spawn_plan(backend, "standard")
+    assert a.as_posix() in plan.operator_readonly
+    assert (a / "backend").as_posix() not in plan.operator_writable
+    assert (a / "data").as_posix() in plan.operator_writable
+
+
+@BOTH
+def test_an_operator_exception_under_the_operators_own_rule_still_applies(
+    crew: Path, backend: str
+) -> None:
+    """The control: an exception the operator's own entry holds is kept."""
+    from kiro_crew.config.loader_locations import config_path
+
+    a = _app(crew, "alpha")
+    config_path().parent.mkdir(parents=True, exist_ok=True)
+    config_path().write_text(
+        json.dumps(
+            {
+                "agent": {
+                    "sandbox_readonly_paths": [str(crew / "apps")],
+                    "sandbox_readonly_exceptions": [str(a / "backend")],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    plan = sandbox._spawn_plan(backend, "standard")
+    assert (a / "backend").as_posix() in plan.operator_writable
+
+
+@BOTH
 def test_an_operator_rule_spelled_through_a_link_and_dotdot_keeps_data_read_only(
     crew: Path, backend: str
 ) -> None:
