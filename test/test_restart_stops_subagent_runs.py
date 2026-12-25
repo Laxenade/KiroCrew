@@ -27,6 +27,8 @@ from kiro_crew.slack import events
 
 #: How long a restart gets to reach its exec or exit.
 _REACHES_END_SECS = 10.0
+#: The ceiling on a restart with nothing held, which only a hang reaches.
+_RESTART_HANG_SECS = 30.0
 
 
 class _Restart:
@@ -117,3 +119,33 @@ async def test_a_restart_stops_the_sub_agent_runs_after_closing_the_sessions(
         ), messages
     else:
         assert any(message.startswith("Restart: sub-agent runs stopped in") for message in messages)
+
+
+@pytest.mark.parametrize(
+    "run, order",
+    [
+        pytest.param(
+            _dashboard_restart,
+            ["close_all", "drain", "cancel_all", "broker", "exec"],
+            id="dashboard",
+        ),
+        pytest.param(_slack_restart, ["close_all", "drain", "cancel_all", "exit"], id="slack"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_restart_drains_pending_worker_reports_after_the_cut_turns(run, order, monkeypatch):
+    """Both in-place restarts skip the shutdown tail, so each drains the reports itself."""
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    monkeypatch.setattr(dashboard_chat, "save_all_slots_to_history", lambda _state: None)
+    restart = _Restart(held=False)
+
+    async def drain(_state: object) -> bool:
+        restart.order.append("drain")
+        return True
+
+    monkeypatch.setattr(mate_thread_wakes, "drain_pending_writes", drain)
+    # Nothing here is held, so the restart runs to its end on its own; the bound
+    # only names a hang.
+    await asyncio.wait_for(run(restart, monkeypatch), timeout=_RESTART_HANG_SECS)
+    assert restart.order == order
