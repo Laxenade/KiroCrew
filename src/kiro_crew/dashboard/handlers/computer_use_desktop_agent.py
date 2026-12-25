@@ -128,7 +128,7 @@ TITLE_MAX_CHARS = 120
 SCREEN_TEXT_ONLY = "on-screen text only"
 SCREEN_SCREENSHOTS_ON = "screenshots on"
 
-#: The ask body is ``{"new": bool}`` at most.
+#: The ask body is ``{"new": bool, "send_id": str}`` at most.
 MAX_BODY_BYTES = 4 * 1024
 
 #: The panel clips the addressed body's ``text`` and ``last_line`` to this many
@@ -351,6 +351,15 @@ class DesktopAgent:
 
     def _start_push(self) -> None:
         task = asyncio.ensure_future(self.push())
+        self._pushes.add(task)
+        task.add_done_callback(self._pushes.discard)
+
+    def warm_decisions(self) -> None:
+        """Ready the decision model for a fast run, in the background of a summon."""
+        from kiro_crew.dashboard import desktop_run
+
+        slot = self.current_slot()
+        task = asyncio.ensure_future(desktop_run.warm(_session_key(slot) if slot else ""))
         self._pushes.add(task)
         task.add_done_callback(self._pushes.discard)
 
@@ -617,6 +626,7 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
     agent.summons += 1
     mine = agent.summons
     agent.front = None
+    agent.warm_decisions()
     front = await _read_front_app()
     if agent.summons == mine:
         agent.front = front
@@ -671,6 +681,7 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     run = agent.hold.start_run(session_key, stops_seen=stops_seen)
     if run.state != hold.RUN_RUNNING or run.session_key != session_key:
         return _error(ERR_STOPPED, 409)
+    _leave_ask(agent.front, run, body.get("send_id"))
     _audit(request, OP_ASK, "ok")
     return web.json_response({"slot": str(slot.key), "session_key": session_key})
 
@@ -769,6 +780,21 @@ async def api_desktop_agent_addressed(request: web.Request) -> web.Response:
 
 
 # ── helpers ──
+
+
+def _leave_ask(front: "FrontApp | None", run: Any, send_id: object) -> None:
+    """Hand this ask to the turn of message *send_id*, which may be a fast run. An ask that
+    names no message leaves none, so the agent answers it."""
+    from kiro_crew.computer_use.desktop_agent import ask
+    from kiro_crew.computer_use.desktop_agent.moves import AppName
+    from kiro_crew.dashboard.chat_delivery import normalize_send_id
+
+    message = normalize_send_id(send_id)
+    if message is None:
+        ask.leave(None)
+        return
+    app = AppName(front.name, front.bundle_id, running=True) if front is not None else None
+    ask.leave(ask.Ask(run, asyncio.get_running_loop().time(), message, app))
 
 
 def _stops_now(request: web.Request) -> "int | None":

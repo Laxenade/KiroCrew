@@ -344,6 +344,15 @@ class Hold:
             return REFUSAL_NOT_RUNNING
         return None
 
+    def input_readable(self) -> bool:
+        """Whether the person's input can be read, so that taking an app back would pause a
+        run. Never raises."""
+        try:
+            idle = [float(self._idle_reader(event_type)) for event_type in TAKEOVER_EVENT_TYPES]
+        except Exception:
+            return False
+        return all(0 <= seconds < float("inf") for seconds in idle)
+
     def pointer_refusal(self) -> "str | None":
         """:data:`REFUSAL_PERSON_ACTIVE` while the person's input is under a second old.
 

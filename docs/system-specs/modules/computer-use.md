@@ -9000,11 +9000,12 @@ runner's display.
 The desktop agent is a chat the owner starts from a small panel over the app they are
 using on a Mac. The agent runs the same eleven tools through the same chokepoint; the
 desktop agent adds a hold on its own run, a screenshot switch, a hands-free voice
-session, ten owner-only routes, and three session tools for its own chat
-([Sessions and places in Kiro Crew](#sessions-and-places-in-kiro-crew)). There is no
-Realtime path and no structured dispatch. Its one decision point is `voice.addressed`,
+session, ten owner-only routes, three session tools for its own chat
+([Sessions and places in Kiro Crew](#sessions-and-places-in-kiro-crew)), and
+[fast runs](#fast-runs) for short tasks. Its two decision points are `voice.addressed`,
 on the strict `desktop_text` scope
-([The hands-free voice session](#the-hands-free-voice-session)).
+([The hands-free voice session](#the-hands-free-voice-session)), and `computer.task`, on
+the strict `desktop_app_text` scope.
 
 **A feature preview, off by default.** The switch is
 `dashboard.feature_previews.ask_kiro_crew` (Settings > Developer > Feature Previews >
@@ -9060,7 +9061,8 @@ itself, its live view and its defaults do not read the switch.
 origin `SlotOrigin.DESKTOP_AGENT` (`"desktop_agent"`), the newest one unless the body
 says `{"new": true}`. The generic slot create cannot set that origin: it derives the
 origin from the request (`request_slot_origin`), never from the body. The ask does
-not send the person's words. It seats one pending-context entry, source
+not send the person's words; it may name the id they will be sent under (`send_id`), which
+a fast run needs ("Fast runs" below). It seats one pending-context entry, source
 `desktop agent`, ephemeral, ten minutes old at most, that starts with
 `[Desktop agent request]` and names the front app from the newest summon, its window
 title (redacted, one line, 120 characters at most, dropped when the credential screen
@@ -10384,6 +10386,158 @@ has the webview's own speech read them instead, each sentence after the one befo
 reading (`stopSpeaking`, the `voice-stop` event) in either input mode, and starting
 to listen ends it too.
 
+### Fast runs
+
+A short task in one app ("pause the music in Music") can finish in seconds with no agent
+turn: the decision model picks each step, and code decides what it may pick from and what
+is never done. Off until the owner turns on the `desktop_app_text` switch on the Decisions
+card (decisions.md, section 19) with a decision model that declares answers within half a
+second. In every other case the request is the agent's, as before.
+
+**Who starts one.** Only the person's own send from the panel. The panel makes the message's
+send id first and names it in `POST .../ask` (`send_id`), which leaves the ask in memory
+(`desktop_agent/ask.py`). Only the turn of the message with that id (`meta.sendId`) takes it,
+once; any other message leaves it alone. A question card's answer is a click, so its ask names
+no id, and an ask without one is the agent's. The turn
+must also be the owner's own typed or spoken words in a chat of origin `desktop_agent`, with
+no attachment, no app or schedule behind it and nothing replayed
+(`dashboard/desktop_run._person_asked`). A run also needs the person's input to be readable,
+since taking the app back is what pauses it.
+
+**What it does.** `desktop_agent/loop.py`, in this order:
+
+0. A request of more than 400 characters is the agent's. That is checked before anything reads
+   the request.
+1. Code picks the app: the one app the request names whole, else the app in front. A name
+   inside quotation marks is text to type and does not count. Two named apps are unclear, and
+   the request goes to the agent.
+2. One question, with the request and the app's name only: is this a short task in that app,
+   and does it type something. Any unsure answer: to the agent.
+3. When it types: code cuts the text out of the request (`moves.text_in`), which is what the
+   one pair of quotation marks holds, else what follows the first English or Chinese word for
+   typing, less the app's name at its end. One more question asks whether that is exactly what
+   was meant. No text found, or no clear yes: to the agent.
+4. Read the window, or start the app in the background when it is not open.
+5. Pick the next move: press one control, type the text into one field, or wait. Judge
+   whether that one move, named by its entry and operation, can be taken back. Make it. Read
+   the window. Repeat.
+
+**One window.** The first read takes only the app's exact bundle id, so a neighbour with a
+longer name never stands in for it. That window (process, app, window id) is then the run's,
+and is named to the hold as its target before any question about it. Every later call carries
+it into the dispatcher, which compares it with the window the app's name resolves to before it
+looks an index up (`structured.require`). Another window ends the run with nothing sent. Before
+each change the live window is read once more, in full (`structured.confirm`): a password field
+in it leaves the rest to the person, and a read that was cut hands over.
+
+**The gate.** The driver itself asks last, with nothing slow between the answer and its native
+action: the press, the focus and the text it types, and the start of an app (`structured.gate`).
+The answer is no when the hold is not as it was when the ask was accepted (a stop, a pause, a
+Resume meanwhile), when the run's time is up, when its turn is over, or when the element the
+driver is about to use goes by another name than the one that was judged, an icon button's
+description included. Then nothing is pressed. Each call has its own `structured.Leave`, which
+the run closes when it stops waiting, so a call still on its way on a worker does nothing later.
+A tool call of an agent has none, and is not held here.
+
+A press is one `AXPress` on that very element. A control that does not know it is left to the
+agent: no other verb, row selection or enclosing control is tried in its place. A field is on
+offer only when no other field of its kind (role and subrole) has the same name, or no name as
+well, in both reads: the text of a document and the font size beside it are two kinds.
+
+**Switches.** What a press does to a check box, a radio button or a switch depends on how it is
+now. So a row says whether it is on (`ElementRec.on`, read from `AXValue` on macOS; no tool's text
+shows it), and one that does not say is not on offer. Before the press the model is asked how the
+request wants it in the end (`decide.judge`); no clear answer hands over. One that is that way
+already is not pressed. The gate refuses the press when somebody turned it meanwhile. After the
+press the window has to show it as wanted, with up to three more looks, and no run is told as done
+while one of its switches is not (`_Run.as_wanted`). A switch is pressed once in a run.
+
+**Typed text.** Whether a typed text arrived is a fact as well: the field shows it, and nothing
+else of the field changed (`moves.took_text`). Then the model's `as_expected` is not needed, since
+older text in the field can mislead it. A field that shows only the start of a long text leaves the
+question to the model.
+
+**Time.** All of it counts from the moment the ask is accepted. The consent check, the search
+for the app, the first question and the check of the text share one limit, 1.2 s for every
+model (`START_S`), which leaves room to open a connection first. So a request that is not for a
+run starts its ordinary turn at most that much after the ask, with nothing read from the screen.
+One bound of 20 s covers everything: every answer, wait and call. 1 s of it is kept for letting
+the windows go, and 0.3 s for the last look at the hold. A summon
+opens the decision model's connection in the background (`desktop_run.warm`), with no text; a
+provider that cannot is left alone.
+
+**Every move is an ordinary tool call.** `structured.dispatch_structured` runs
+`tools.dispatch_tool` unchanged and answers with the window its text shows, as rows. The
+rows are taken after the observation ceiling. Each title and value is an excerpt of at most 200
+characters, cut and freed of credentials as the app gave it, before quotes or folded white
+space could hide one from the scan (`credential_cut`), so a long document costs its row an
+excerpt; `computer_use.text_limit` lowers that bound. A secure element keeps its role alone. So the enable switch, the
+hold, the target policy, the drift check, the input checks, the audit and the settle apply to
+each move. The run adds no tool, uses the `accessibility` click only, and never moves the
+pointer. It uses no keys, no scroll and no drag.
+
+**What never runs, whatever the model answers** (`desktop_agent/never.py`, `loop.py`):
+
+| Never | Decided by |
+|---|---|
+| sending, publishing, buying, deleting, signing in or out, granting, installing, quitting: a request that names one goes to the agent, a control that does ends the run with "Needs you" | code: a closed word list in the dashboard's 12 languages |
+| a control that only answers a question ("OK", "Continue", "Next"), or prints, calls, uploads or merges | code: a closed list, for controls only |
+| System Settings, Passwords, Keychain Access, App Store, Installer, Shortcuts, Automator, Disk Utility | code: closed lists of bundle ids and names |
+| a terminal, also one that runs already | code: the list `computer_launch_app` refuses by (`launch_macos.is_terminal`) |
+| anything in a window with a password field | code: the window's own elements |
+| a move that is not surely undoable ("Needs you"), or about which no answer came in time (the agent goes on) | the decision model, read fail-closed |
+| a control with no name, a field or a switch that another one of its kind could be taken for, a switch that does not say whether it is on | code: it is not on offer |
+| text that is not a piece of the person's request | code: the text is a slice of it, cut in code |
+
+A permission question that macOS shows is another process's window, so it is never the run's.
+A control named in a language the list does not hold is judged by the decision model only.
+
+**How it ends.**
+
+| Ending | When | Then |
+|---|---|---|
+| done | nothing is in the way and the last move did not fail, and `done` is a clear yes, or the model sees nothing left to do, the last move took and `done` is no clear no; something was done, and the text was typed | one line in the chat, with the new line of the window that answers the request, when one does |
+| needs you | the next move is one of the above | one line that says so and names the move, also for a password field on the first read. The agent does not go on |
+| stopped | Stop, the shortcut, the menu bar, or Computer Use turned off | nothing more is said |
+| handed over | a pause, no clear pick at a second look, a switch that is not as wanted, off path, a refusal, a missing answer, another window, a window with more than 100 controls or a cut read, the app coming to the front, or a budget (20 s, 60 steps, 600 decisions) | the same turn goes to the agent, with what was done |
+
+**Stop and pause.** A run never waits for the person and never starts again. It belongs to the
+hold as it was when the ask was accepted, and compares it before each question, around each call
+and after the last clean-up (`_Run.check`). Before a success is told, input that the person just
+gave is decided first (`_Env.settle`, 300 ms at most). A stop, Computer Use turned
+off or a newer ask ends it as stopped, whatever the last answer was. A pause, the person taking
+the app back, or a Resume meanwhile hands it over: the turn goes to the agent, whose acting
+calls the same pause holds, also when the pause came after the last move. The panel's Stop also cancels the turn, as for any turn that has
+not reached its agent, so a call already under way is the last one.
+
+A move is noted before it is sent. One whose end nobody saw (a stop or the end of the time
+during it, a failure of the driver, an app that did not answer in time) is told as "may have
+happened, look first". One that the gate did not let through, for whatever reason, was surely
+not made, and neither was one the app said it does not know. However a run ends, `computer_end_turn` follows as soon as one
+call was dispatched, and a stop during it still records what was done. Each run is a Computer
+Use turn of its own (`live_source.turn_began`), used up at its end, so a call of a stopped run
+that returns late changes nothing of the next one's.
+
+**What the person sees.** Each step is the chat's ordinary tool row (`computer_click` in
+Notes), so the panel, the chat page and History show a run as they show the agent's steps.
+There is no permission card per step. The row of a step that was not made says one of a fixed
+set of reasons (`loop.ROW_*`, or the hold's refusal), never the dispatcher's text, which can
+quote the window.
+
+**What is said and kept.** The end line is in the chat's reply language
+(`dashboard/desktop_replies.py`): the setting's, else the one the chat is judged to be in, which
+is kept on the chat as by a turn of the agent, else the one the first question's `language`
+answer names out of the setting's own list, else English. What the newest run did is one `[Desktop run]` entry on the
+slot (`_ChatSlot._desktop_run`), outside the context queue, in memory. Each prompt carries it
+until the agent has kept one that did (`desktop_run.delivered`, by the rule of the merge
+cards), so a stop or a failed start before that loses nothing, and a full queue refuses
+nothing. When the credential screen refuses the entry, or the chat builds no prompts, an
+unfinished run ends the turn and says where it stopped. A run that ended the turn also removes
+the ask's `[Desktop agent request]` entry.
+
+A gateway restart in the middle of a run is not resumed: the rows stay in the chat, the entry
+is lost, and no turn marker makes the next start repeat the request.
+
 ### The hands-free voice session
 
 **Opening and closing** (`website/src/pages/desktop-agent/useHandsFreeSession.ts`,
@@ -11522,6 +11676,14 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
 | `computer_use/desktop_agent/__init__.py` | The desktop agent's fail-closed entry points the chokepoint and the gate call: `desktop_caller`, `screenshots_withheld`, `hold_refusal`, `pointer_refusal`, `note_target`, `own_input`, and the per-thread call record (`calling`, `call_attested`) the observation ceiling reads |
 | `computer_use/desktop_agent/identity.py` | Whether a session key is a desktop agent session: the run's key, a slot of origin `desktop_agent`, or a sub-agent lineage reaching one, through lookups the dashboard installs; `desktop_caller` reads that with whether the key was attested (an unattested key never has a root, and is a desktop caller while a desktop turn is live) |
+| `computer_use/structured.py` | One tool call as data for a caller inside the gateway: `dispatch_structured` over the unchanged `tools.dispatch_tool`, the redacted rows of the window its text shows (`export`, `note`), and `call`, the same off the event loop inside the session's frame scope |
+| `computer_use/desktop_agent/loop.py` | A fast run from the request to its ending: the start bound, the steps, the pauses, the budgets and `Outcome` |
+| `computer_use/desktop_agent/decide.py` | `computer.task`: the five requests a fast run sends and how each answer is read |
+| `computer_use/desktop_agent/moves.py` | What a fast run may pick from: the app a request names, the words of the request, and the controls and fields of a window |
+| `computer_use/desktop_agent/never.py` | The closed lists of apps and acts no fast run touches |
+| `computer_use/desktop_agent/apps.py` | The open and installed apps a request may name, with the target policy applied |
+| `computer_use/desktop_agent/ask.py` | The panel's newest ask, handed once to the turn it starts |
+| `dashboard/desktop_run.py` | A fast run in the desktop chat's turn: who may start one, its tool rows, its last line and the `[Desktop run]` context entry |
 | `computer_use/desktop_agent/addressed.py` | `voice.addressed`: the question, the request state clipped to `text_limit`, the realtime qualification, the thresholds, and `judge`, which fails closed to `none` and logs no text |
 | `computer_use/desktop_agent/hold.py` | The desktop agent run's state machine (a desktop session's mutating verb runs only while it is `running`), its stop count, its takeover poller with the panel-input settle, and the pointer rule, over `macos_ffi.seconds_since_input` |
 | `computer_use/hid_witness.py` | The seam that tells the desktop agent's hold, event by event, what a global click or drag posts to the HID event tap (`gesture`, `witnessing`), so only those events count as the gateway's own |

@@ -1018,6 +1018,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_settable_opt,
         ax_setup_click,
         ax_str,
+        ax_switch_opt,
         ax_system_wide,
         ax_timed_out,
         ax_window_id,

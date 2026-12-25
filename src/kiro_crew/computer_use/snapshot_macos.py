@@ -1217,6 +1217,9 @@ def _walk(
                         focused=focused is not None and macos_ffi.same_element(element, focused),
                     )
                 )
+                if records[-1].toggles and not secure:
+                    on = macos_ffi.ax_switch_opt(element, AX_VALUE)
+                    records[-1] = replace(records[-1], on=on)
                 if macos_ffi.ax_read_timed_out():
                     # A read of this record's own fields timed out: drop the row. A
                     # node whose reads timed out has no children to show, so it is
