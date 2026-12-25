@@ -41,7 +41,9 @@ def _apps_dir() -> Path:
 
 
 def _app_names(root: Path) -> list[str]:
-    """The real app folders directly under *root*: no link, no move-aside (``.``) name."""
+    """The real app folders directly under *root*: no link, no name an app cannot have."""
+    from kiro_crew.apps.manifest_names import KEBAB_RE
+
     try:
         entries = list(os.scandir(root))
     except (FileNotFoundError, NotADirectoryError):
@@ -52,7 +54,7 @@ def _app_names(root: Path) -> list[str]:
     return sorted(
         e.name
         for e in entries
-        if not e.name.startswith(".")
+        if KEBAB_RE.fullmatch(e.name)
         and e.is_dir(follow_symlinks=False)
         and _installed(root, e.name)
     )

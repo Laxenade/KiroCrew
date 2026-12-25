@@ -327,6 +327,16 @@ def setup(ctx):
         with pytest.raises(ImportError, match="writable data directory"):
             load_app_module("my-app", app_dir, hook)
 
+    def test_a_module_under_another_spelling_of_data_is_rejected(self, tmp_path: Path) -> None:
+        """On a case-insensitive volume ``Data/`` is ``data/``, and is refused the same way."""
+        app_dir = tmp_path / "my-app"
+        (app_dir / "data").mkdir(parents=True)
+        (app_dir / "data" / "hook.py").write_text("def setup(ctx):\n    return 1\n")
+        if not (app_dir / "Data" / "hook.py").is_file():
+            pytest.skip("case-sensitive filesystem")
+        with pytest.raises(ImportError, match="writable data directory"):
+            load_app_module("my-app", app_dir, "Data.hook:setup")
+
     def test_missing_module_raises(self, tmp_path: Path) -> None:
         """Non-existent module file raises ImportError."""
         app_dir = tmp_path / "my-app"

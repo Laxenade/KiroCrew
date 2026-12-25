@@ -191,7 +191,7 @@ def test_an_unreadable_folder_under_apps_does_not_fail_the_spawn(crew: Path, bac
 
 
 @BOTH
-def test_an_app_without_a_real_data_folder_or_a_move_aside_name_is_not_sealed(
+def test_an_app_without_a_real_data_folder_or_an_app_name_is_not_sealed(
     crew: Path, backend: str
 ) -> None:
     bare = _app(crew, "bare", data=False)
@@ -199,8 +199,9 @@ def test_an_app_without_a_real_data_folder_or_a_move_aside_name_is_not_sealed(
     (crew / "elsewhere").mkdir()
     (linked / "data").symlink_to(crew / "elsewhere")
     aside = _app(crew, ".alpha-old")
+    backup = _app(crew, "alpha.bak")
     plan = sandbox._spawn_plan(backend, "standard")
-    for folder in (bare, linked, aside):
+    for folder in (bare, linked, aside, backup):
         assert folder.as_posix() not in plan.operator_readonly
     assert plan.refusals == ()
 

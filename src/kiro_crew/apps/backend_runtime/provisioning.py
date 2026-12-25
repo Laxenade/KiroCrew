@@ -820,6 +820,9 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
             # transaction races the window.
             staging = deps_dir.parent / f"{_DEPS_STAGING_NAME}-{os.getpid()}-{os.urandom(4).hex()}"
             _env = minimal_env()  # don't leak secrets to pip subprocesses
+            # A sandboxed shell can write pip's config files under HOME, and this pip
+            # runs with the app folder writable, so it reads none of them.
+            _env["PIP_CONFIG_FILE"] = os.devnull
             _pip_wheel = _bundled_pip_wheel()
             if _pip_wheel is not None:
                 _env["PYTHONPATH"] = os.pathsep.join(

@@ -426,8 +426,16 @@ def load_app_module(app_name: str, app_dir: Path, module_path: str) -> Callable[
                 f"(resolved to {resolved}, app root is {app_resolved})"
             )
         # SECURITY: ``data/`` stays writable to sandboxed spawns (``sandbox_app_seal``),
-        # so the gateway never runs a hook or route module that resolves into it.
-        if resolved.is_relative_to(app_resolved / "data"):
+        # so the gateway never runs a hook or route module that resolves into it. The
+        # check is by file identity, since ``resolve()`` keeps a ``Data`` spelling on a
+        # case-insensitive volume.
+        data = app_resolved / "data"
+        data_stat = data.stat() if data.is_dir() else None
+        if data_stat is not None and any(
+            os.path.samestat(parent.stat(), data_stat)
+            for parent in resolved.parents
+            if parent.is_relative_to(app_resolved) and parent != app_resolved
+        ):
             raise ImportError(
                 f"Module path is inside the app's writable data directory: {file_path} "
                 f"(resolved to {resolved})"
