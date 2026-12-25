@@ -196,17 +196,32 @@ class TestInstallSpawnsReadNoUserConfig:
         assert len(seen) == 1
         assert not os.path.exists(seen[0]["HOME"]), "the fresh HOME is removed after"
 
-    def test_the_pip_install_reads_no_user_config(
-        self, spawn_root: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("requirements", "isolated"), [(b"-e ./lib\n", True), (b"requests\n", False)]
+    )
+    def test_only_a_volatile_pip_install_reads_no_user_config(
+        self,
+        spawn_root: Any,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        requirements: bytes,
+        isolated: bool,
     ) -> None:
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        """A pinned install cannot write the app folder, so it keeps the operator's
+        user ``pip.conf`` (a private index)."""
+        home = str(tmp_path / "home")
+        monkeypatch.setenv("HOME", home)
         (spawn_root / "server.py").write_text("x = 1\n")
-        (spawn_root / "requirements.txt").write_bytes(b"requests\n")
+        (spawn_root / "requirements.txt").write_bytes(requirements)
         seen: list[dict[str, str]] = []
 
         def _run(argv: Any, **kwargs: Any) -> Any:
             if "pip" in argv:
-                _assert_no_user_config(kwargs["env"], str(tmp_path / "home"))
+                if isolated:
+                    _assert_no_user_config(kwargs["env"], home)
+                else:
+                    assert "PYTHONNOUSERSITE" not in kwargs["env"]
+                    assert kwargs["env"].get("HOME", home) == home
                 seen.append(kwargs["env"])
             return SimpleNamespace(returncode=0, stdout="")
 

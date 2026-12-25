@@ -955,8 +955,11 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                 with (
                     tempfile.TemporaryFile() as _pipbuf,
                     _capped_spill(_pipbuf, _DEPS_SPILL_HARD_CAP),
-                    # This pip writes the app folder: no user config a shell wrote.
-                    isolated_user_config(_env) as _user_cfg,
+                    # Only a volatile pip writes the app folder: it gets no user
+                    # config a shell wrote. A pinned one keeps the operator's.
+                    (
+                        isolated_user_config(_env) if volatile else contextlib.nullcontext({})
+                    ) as _user_cfg,
                 ):
                     try:
                         run_limited(
