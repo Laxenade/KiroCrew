@@ -306,6 +306,27 @@ def setup(ctx):
         with pytest.raises(ImportError, match="escapes app directory"):
             load_app_module("my-app", app_dir, "sub.escape:x")
 
+    @pytest.mark.parametrize("linked", [False, True])
+    def test_a_module_in_the_writable_data_folder_is_rejected(
+        self, tmp_path: Path, linked: bool
+    ) -> None:
+        """``data/`` is writable to sandboxed spawns, so no hook loads from it."""
+        import os
+
+        app_dir = tmp_path / "my-app"
+        (app_dir / "data").mkdir(parents=True)
+        (app_dir / "data" / "hook.py").write_text("def setup(ctx):\n    return 1\n")
+        hook = "data.hook:setup"
+        if linked:
+            (app_dir / "backend").mkdir()
+            try:
+                os.symlink(app_dir / "data" / "hook.py", app_dir / "backend" / "hook.py")
+            except OSError:
+                pytest.skip("Cannot create symlinks")
+            hook = "backend.hook:setup"
+        with pytest.raises(ImportError, match="writable data directory"):
+            load_app_module("my-app", app_dir, hook)
+
     def test_missing_module_raises(self, tmp_path: Path) -> None:
         """Non-existent module file raises ImportError."""
         app_dir = tmp_path / "my-app"
