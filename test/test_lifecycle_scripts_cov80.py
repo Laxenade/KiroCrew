@@ -193,6 +193,51 @@ async def test_the_script_reads_no_user_config_a_shell_could_write(
 
 
 @pytest.mark.asyncio
+async def test_the_fresh_home_is_made_and_removed_off_the_event_loop(
+    admit, tmp_path, monkeypatch
+) -> None:
+    """A script can fill its fresh HOME with a cache; removing it must not stall the loop."""
+    import contextlib
+
+    (tmp_path / "demo-app").mkdir()
+    threads: list[str] = []
+
+    @contextlib.contextmanager
+    def _cfg(_env):
+        threads.append(threading.current_thread().name)
+        yield {}
+        threads.append(threading.current_thread().name)
+
+    monkeypatch.setattr(lifecycle_scripts, "isolated_user_config", _cfg)
+    admit(_Process(output=b"ok\n"))
+    loop_thread = threading.current_thread().name
+    await lifecycle_scripts.run_lifecycle_script("demo-app", "echo ok")
+    assert len(threads) == 2 and loop_thread not in threads
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_home_that_cannot_be_made_is_a_failed_script(
+    admit, tmp_path, monkeypatch
+) -> None:
+    """Enable rolls back on ``failed``; a raise here left the app enabled without setup."""
+    import contextlib
+
+    (tmp_path / "demo-app").mkdir()
+
+    @contextlib.contextmanager
+    def _full_disk(_env):
+        raise OSError(28, "No space left on device")
+        yield {}
+
+    monkeypatch.setattr(lifecycle_scripts, "isolated_user_config", _full_disk)
+    calls = admit(_Process(output=b"ok\n"))
+    result = await lifecycle_scripts.run_lifecycle_script("demo-app", "echo ok")
+    assert result["failed"] is True
+    assert result["output"].startswith("script could not be started:")
+    assert calls == []
+
+
+@pytest.mark.asyncio
 async def test_output_is_tail_trimmed_to_twenty_lines(admit, tmp_path) -> None:
     (tmp_path / "demo-app").mkdir()
     admit(_Process(output=("\n".join(f"line{i}" for i in range(30)) + "\n").encode()))

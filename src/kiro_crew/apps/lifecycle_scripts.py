@@ -123,8 +123,15 @@ async def run_lifecycle_script(
     if extra_env:
         env.update(extra_env)
     # The script writes its app folder: it reads no user config a sandboxed shell wrote.
-    user_cfg = contextlib.ExitStack()
-    env.update(user_cfg.enter_context(isolated_user_config(env)))
+    # Made and removed off the loop: the script can fill that fresh HOME with a cache.
+    try:
+        user_cfg, cfg_env = await asyncio.to_thread(_enter_user_config, env)
+    except OSError as exc:
+        # Same contract as a failed spawn below: callers roll back on ``failed``.
+        _unlink_quietly(cleanup)
+        logger.warning("App %s lifecycle action %s could not start", app_name, action)
+        return {"output": f"script could not be started: {exc}", "failed": True}
+    env.update(cfg_env)
     try:
         # Process-group isolation for timeout tree-kill. Pass both flags explicitly
         # (NOT **dict unpack — breaks mypy's Popen overload resolution on the build
@@ -165,12 +172,27 @@ async def run_lifecycle_script(
                 await platform_compat.kill_and_reap(proc)
             raise
     finally:
-        user_cfg.close()
-        if cleanup:
-            try:
-                os.unlink(cleanup)
-            except OSError:
-                pass
+        # A cancel here still lets the worker thread finish the removal.
+        await asyncio.to_thread(user_cfg.close)
+        _unlink_quietly(cleanup)
 
     failed = bool(proc.returncode and proc.returncode != 0)
     return {"output": output, "failed": failed}
+
+
+def _enter_user_config(env: dict[str, str]) -> tuple[contextlib.ExitStack, dict[str, str]]:
+    """Enter :func:`isolated_user_config` and return the stack that removes it."""
+    stack = contextlib.ExitStack()
+    try:
+        return stack, stack.enter_context(isolated_user_config(env))
+    except BaseException:
+        stack.close()
+        raise
+
+
+def _unlink_quietly(path: str | None) -> None:
+    if path:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass

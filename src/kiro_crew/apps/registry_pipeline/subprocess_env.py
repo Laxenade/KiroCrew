@@ -311,23 +311,26 @@ def isolated_user_config(env: dict[str, str]):
     block), npm's user config is an empty file there, and Python skips the user site.
     System config (``/etc/pip.conf``, npm's global ``npmrc``) still applies, and the
     npm and pip caches stay where the real ``HOME`` puts them.
+
+    Native Windows yields no keys: the app seal is a POSIX sandbox layer, so there
+    is no app-folder exemption to protect, and the operator's npm user config (a
+    private registry) keeps working there.
     """
+    if not platform_compat.IS_POSIX:
+        yield {}
+        return
     home = env.get("HOME") or os.path.expanduser("~")
     with isolated_git_home() as fresh:
         npmrc = os.path.join(fresh["HOME"], ".npmrc")
         with open(npmrc, "x", encoding="utf-8"):
             pass
         fresh.update(PYTHONNOUSERSITE="1", npm_config_userconfig=npmrc)
-        # Windows keeps both caches under LOCALAPPDATA, which a HOME change does not move.
-        # shortcut: pip on Windows reads its user config from APPDATA, which stays; move
-        # it too if the Windows sandbox ever lets a shell write APPDATA but not the app.
-        if platform_compat.IS_POSIX:
-            if sys.platform == "darwin":
-                cache = os.path.join(home, "Library", "Caches")
-            else:
-                cache = env.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
-            fresh.update(PIP_CACHE_DIR=os.path.join(cache, "pip"))
-            fresh.update(npm_config_cache=os.path.join(home, ".npm"))
+        if sys.platform == "darwin":
+            cache = os.path.join(home, "Library", "Caches")
+        else:
+            cache = env.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
+        fresh.update(PIP_CACHE_DIR=os.path.join(cache, "pip"))
+        fresh.update(npm_config_cache=os.path.join(home, ".npm"))
         yield fresh
 
 

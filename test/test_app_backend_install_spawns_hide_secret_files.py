@@ -215,3 +215,49 @@ class TestInstallSpawnsReadNoUserConfig:
         with pytest.raises(_StopSpawn):
             bmod._start_app_backend_body("pyapp", _manifest("server.py"))
         assert len(seen) == 1
+
+    @pytest.mark.parametrize(
+        ("requirements", "writable"), [(b"requests\n", False), (b"-e ./lib\n", True)]
+    )
+    def test_only_a_volatile_pip_install_may_write_the_app_folder(
+        self,
+        spawn_root: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        requirements: bytes,
+        writable: bool,
+    ) -> None:
+        """A pinned install reads its snapshot from writable ``data/``: a rewrite of
+        that snapshot must not get a pip run that can write the sealed app code."""
+        import kiro_crew.apps.backend_runtime.provisioning as pmod
+
+        (spawn_root / "server.py").write_text("x = 1\n")
+        (spawn_root / "requirements.txt").write_bytes(requirements)
+        seen: list[tuple[str, ...]] = []
+
+        def _wrap(argv: Any, **kwargs: Any) -> Any:
+            if "pip" in argv:
+                seen.append(tuple(kwargs.get("extra_writable_dirs") or ()))
+            return (list(argv), None)
+
+        for mod in (bmod, pmod):
+            monkeypatch.setattr(mod, "wrap_argv", _wrap, raising=False)
+        monkeypatch.setattr(
+            bmod, "run_limited", lambda *_a, **_k: SimpleNamespace(returncode=0, stdout="")
+        )
+        _capture_popen(monkeypatch)
+        with pytest.raises(_StopSpawn):
+            bmod._start_app_backend_body("pyapp", _manifest("server.py"))
+        assert seen == [(str(spawn_root),) if writable else ()]
+
+
+def test_native_windows_keeps_the_operators_npm_user_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app seal is POSIX-only, so on Windows a private registry in the user npmrc
+    keeps reaching ``npm install``."""
+    from kiro_crew import platform_compat
+    from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
+
+    monkeypatch.setattr(platform_compat, "IS_POSIX", False)
+    with isolated_user_config({"HOME": "C:\\Users\\op"}) as keys:
+        assert keys == {}
