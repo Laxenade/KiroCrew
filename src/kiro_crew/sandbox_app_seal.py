@@ -25,6 +25,7 @@ Two kinds of app are left unsealed, so no existing app loses a write it has toda
 
 from __future__ import annotations
 
+import errno
 import os
 from collections.abc import Iterable
 from pathlib import Path
@@ -195,7 +196,13 @@ def app_tree_layer(
     # Every update's trees live here, so it is sealed whether or not an update is running:
     # a session started before an update cannot edit what the update moves in.
     # A file at its name is kept and raises: the spawn fails closed, never unsealed.
-    readonly: list[str] = [str(ensure_update_staging_dir())]
+    # On a read-only ``apps/`` mount it cannot be made, and nothing can write there.
+    try:
+        readonly: list[str] = [str(ensure_update_staging_dir())]
+    except OSError as exc:
+        if exc.errno != errno.EROFS:
+            raise
+        readonly = []
     skip = {os.path.basename(os.path.normpath(p)) for p in own}
     # normpath first, as the planner probes it: ``link/..`` must resolve the same way here.
     ceilings = [

@@ -16,6 +16,7 @@ The same seal under the real sandbox is in ``test_app_tree_seal_real_sandbox.py`
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sys
@@ -425,6 +426,29 @@ def test_a_file_at_the_staging_name_is_kept_and_fails_the_spawn_closed(
     with pytest.raises(NotADirectoryError):
         ensure_update_staging_dir()  # an update refuses the same way
     assert blocker.read_text(encoding="utf-8") == "keep me"
+
+
+@BOTH
+@pytest.mark.parametrize("code", [errno.EROFS, errno.EACCES])
+def test_a_read_only_apps_mount_still_seals_the_apps_but_other_errors_fail_closed(
+    crew: Path, backend: str, code: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a read-only mount, where no one can write the staging folder, skips it."""
+    from kiro_crew.apps import manager_tree
+
+    alpha = _app(crew, "alpha")
+
+    def _refuse() -> Path:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(manager_tree, "ensure_update_staging_dir", _refuse)
+    if code != errno.EROFS:
+        with pytest.raises(OSError):
+            sandbox._spawn_plan(backend, "standard")
+        return
+    plan = sandbox._spawn_plan(backend, "standard")
+    assert alpha.as_posix() in plan.operator_readonly
+    assert plan.refusals == ()
 
 
 @BOTH
