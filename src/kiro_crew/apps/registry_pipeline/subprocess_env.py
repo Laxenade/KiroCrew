@@ -301,16 +301,18 @@ def isolated_git_home():
 
 
 @contextlib.contextmanager
-def isolated_user_config(env: dict[str, str]):
-    """Yield env keys that keep a spawn off the user-level config under the real ``HOME``.
+def isolated_user_config(app_root: str):
+    """Yield env keys that keep a spawn off user-level config and caches a shell can write.
 
-    For a spawn that may write its own app folder (``npm install``, a lifecycle
-    script, pip provisioning): a sandboxed shell can write ``~/.npmrc``, the user
-    ``pip.conf`` and a user-site ``.pth``, and that spawn would run what they name.
-    ``HOME`` and ``XDG_CONFIG_HOME`` move to fresh empty folders (removed after the
-    block), npm's user config is an empty file there, and Python skips the user site.
-    System config (``/etc/pip.conf``, npm's global ``npmrc``) still applies, and the
-    npm and pip caches stay where the real ``HOME`` puts them.
+    For a spawn that may write its own app folder *app_root* (``npm install``, a
+    lifecycle script, pip provisioning): a sandboxed shell can write ``~/.npmrc``, the
+    user ``pip.conf``, a user-site ``.pth``, the npm and pip caches and the system temp
+    folder, and that spawn would run what they hold. ``HOME``, ``XDG_CONFIG_HOME`` and
+    the npm and pip caches move to fresh empty folders in one dot-folder INSIDE
+    *app_root* (removed after the block): this spawn may write there, while every other
+    sandboxed spawn sees the app folder read-only (``sandbox_app_seal``). npm's user
+    config is an empty file there, and Python skips the user site. System config
+    (``/etc/pip.conf``, npm's global ``npmrc``) still applies; installs re-download.
 
     Native Windows yields no keys: the app seal is a POSIX sandbox layer, so there
     is no app-folder exemption to protect, and the operator's npm user config (a
@@ -319,19 +321,26 @@ def isolated_user_config(env: dict[str, str]):
     if not platform_compat.IS_POSIX:
         yield {}
         return
-    home = env.get("HOME") or os.path.expanduser("~")
-    with isolated_git_home() as fresh:
+    base = mkdtemp(prefix=".kirocrew-spawn-", dir=app_root)
+    try:
+        fresh = {}
+        for key, leaf in (
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "xdg"),
+            ("npm_config_cache", "npm-cache"),
+            ("PIP_CACHE_DIR", "pip-cache"),
+        ):
+            fresh[key] = os.path.join(base, leaf)
+            os.mkdir(fresh[key], 0o700)
         npmrc = os.path.join(fresh["HOME"], ".npmrc")
         with open(npmrc, "x", encoding="utf-8"):
             pass
         fresh.update(PYTHONNOUSERSITE="1", npm_config_userconfig=npmrc)
-        if sys.platform == "darwin":
-            cache = os.path.join(home, "Library", "Caches")
-        else:
-            cache = env.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
-        fresh.update(PIP_CACHE_DIR=os.path.join(cache, "pip"))
-        fresh.update(npm_config_cache=os.path.join(home, ".npm"))
         yield fresh
+    finally:
+        # shortcut: a gateway killed mid-spawn leaves this dot-folder behind in the app
+        # folder; it is empty of secrets and the next update replaces the tree.
+        platform_compat.rmtree_force(base)
 
 
 @contextlib.contextmanager

@@ -158,17 +158,23 @@ class TestTheNpmInstallEnvHoldsNoBackendOnlySecret:
         assert install_envs[0]["NODE_ENV"] == "production"
 
 
-def _assert_no_user_config(env: dict[str, str], real_home: str) -> None:
-    """The spawn writes its app folder, so it reads no config a shell wrote under HOME,
-    while system config (no ``PIP_CONFIG_FILE`` override) and the caches stay."""
+def _assert_no_user_config(env: dict[str, str], real_home: str, app_root: Any) -> None:
+    """The spawn writes its app folder, so it reads no config or cache a shell could write
+    (under HOME or the system temp folder), while system config (no ``PIP_CONFIG_FILE``
+    override) still applies. Its fresh folders sit in one dot-folder inside the app
+    folder, which every other sandboxed spawn sees read-only."""
     assert env["HOME"] != real_home and os.listdir(env["HOME"]) == [".npmrc"], env
-    assert env["XDG_CONFIG_HOME"] != real_home and os.listdir(env["XDG_CONFIG_HOME"]) == []
+    assert os.listdir(env["XDG_CONFIG_HOME"]) == []
     assert open(env["npm_config_userconfig"], encoding="utf-8").read() == ""
     assert env["PYTHONNOUSERSITE"] == "1"
     assert "PIP_CONFIG_FILE" not in env, "system pip.conf must still apply"
-    assert env["npm_config_cache"] == os.path.join(real_home, ".npm")
-    if sys.platform == "darwin":
-        assert env["PIP_CACHE_DIR"] == os.path.join(real_home, "Library", "Caches", "pip")
+    keys = ("HOME", "XDG_CONFIG_HOME", "npm_config_cache", "PIP_CACHE_DIR")
+    bases = {os.path.dirname(env[k]) for k in keys}
+    assert len(bases) == 1, env
+    (base,) = bases
+    assert os.path.basename(base).startswith(".kirocrew-spawn-")
+    assert os.path.realpath(os.path.dirname(base)) == os.path.realpath(app_root), env
+    assert os.listdir(env["npm_config_cache"]) == [] and os.listdir(env["PIP_CACHE_DIR"]) == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX cache layout")
@@ -185,7 +191,7 @@ class TestInstallSpawnsReadNoUserConfig:
 
         def _run(argv: Any, **kwargs: Any) -> Any:
             if "install" in argv:
-                _assert_no_user_config(kwargs["env"], str(tmp_path / "home"))
+                _assert_no_user_config(kwargs["env"], str(tmp_path / "home"), spawn_root)
                 seen.append(kwargs["env"])
             return SimpleNamespace(returncode=0, stdout="")
 
@@ -218,7 +224,7 @@ class TestInstallSpawnsReadNoUserConfig:
         def _run(argv: Any, **kwargs: Any) -> Any:
             if "pip" in argv:
                 if isolated:
-                    _assert_no_user_config(kwargs["env"], home)
+                    _assert_no_user_config(kwargs["env"], home, spawn_root)
                 else:
                     assert "PYTHONNOUSERSITE" not in kwargs["env"]
                     assert kwargs["env"].get("HOME", home) == home
@@ -274,5 +280,5 @@ def test_native_windows_keeps_the_operators_npm_user_config(
     from kiro_crew.apps.registry_pipeline.subprocess_env import isolated_user_config
 
     monkeypatch.setattr(platform_compat, "IS_POSIX", False)
-    with isolated_user_config({"HOME": "C:\\Users\\op"}) as keys:
+    with isolated_user_config("C:\\apps\\demo") as keys:
         assert keys == {}

@@ -1086,7 +1086,7 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 )
                 sandboxed_npm = cgroup_scope_argv(sandboxed_npm)  # cgroup DoS ceiling
                 npm_path = _npm_child_path(node_bin, install_env.get("PATH", ""))
-                with isolated_user_config(install_env) as user_cfg:  # no ~/.npmrc a shell wrote
+                with isolated_user_config(str(root)) as user_cfg:  # no ~/.npmrc a shell wrote
                     npm_run = run_limited(
                         sandboxed_npm,
                         cwd=str(pkg_dir),

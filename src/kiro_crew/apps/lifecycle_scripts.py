@@ -125,7 +125,7 @@ async def run_lifecycle_script(
     # The script writes its app folder: it reads no user config a sandboxed shell wrote.
     # Made and removed off the loop: the script can fill that fresh HOME with a cache.
     try:
-        user_cfg, cfg_env = await asyncio.to_thread(_enter_user_config, env)
+        user_cfg, cfg_env = await asyncio.to_thread(_enter_user_config, str(app_root))
     except OSError as exc:
         # Same contract as a failed spawn below: callers roll back on ``failed``.
         _unlink_quietly(cleanup)
@@ -180,11 +180,11 @@ async def run_lifecycle_script(
     return {"output": output, "failed": failed}
 
 
-def _enter_user_config(env: dict[str, str]) -> tuple[contextlib.ExitStack, dict[str, str]]:
+def _enter_user_config(app_root: str) -> tuple[contextlib.ExitStack, dict[str, str]]:
     """Enter :func:`isolated_user_config` and return the stack that removes it."""
     stack = contextlib.ExitStack()
     try:
-        return stack, stack.enter_context(isolated_user_config(env))
+        return stack, stack.enter_context(isolated_user_config(app_root))
     except BaseException:
         stack.close()
         raise

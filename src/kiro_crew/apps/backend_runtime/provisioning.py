@@ -958,7 +958,7 @@ def _provision_app_deps_locked(app_name: str, root: Path, pin: _PinnedDir) -> st
                     # Only a volatile pip writes the app folder: it gets no user
                     # config a shell wrote. A pinned one keeps the operator's.
                     (
-                        isolated_user_config(_env) if volatile else contextlib.nullcontext({})
+                        isolated_user_config(str(root)) if volatile else contextlib.nullcontext({})
                     ) as _user_cfg,
                 ):
                     try:

@@ -189,7 +189,15 @@ async def test_the_script_reads_no_user_config_a_shell_could_write(
     assert env["npm_config_userconfig"].startswith(env["HOME"])
     assert env["PYTHONNOUSERSITE"] == "1"
     assert "PIP_CONFIG_FILE" not in env
+    # Not the shared system temp folder or the real caches, which a sandboxed shell can
+    # write: one dot-folder inside the app folder, read-only to every other sandbox.
+    app = os.path.realpath(tmp_path / "demo-app")
+    for key in ("HOME", "XDG_CONFIG_HOME", "npm_config_cache", "PIP_CACHE_DIR"):
+        base = os.path.dirname(env[key])
+        assert os.path.realpath(os.path.dirname(base)) == app, (key, env[key])
+        assert os.path.basename(base).startswith(".kirocrew-spawn-")
     assert not os.path.exists(env["HOME"]), "the fresh HOME is removed after the script"
+    assert not os.path.exists(os.path.dirname(env["PIP_CACHE_DIR"])), "caches removed too"
 
 
 @pytest.mark.asyncio
