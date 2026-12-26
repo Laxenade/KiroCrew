@@ -1,12 +1,12 @@
 ---
 title: Start now — the owner starts one queued chat turn ahead of fair admission
-status: accepted
+status: partial
 author: rnoack1
 created: 2026-12-18
-last-audited: 2026-12-18
-audited-at: 3b6a41bc3d2
+last-audited: 2026-12-26
+audited-at: fbec7b04a6e
 doc-pr: 55507
-implementation-prs: []
+implementation-prs: [57218, 60042]
 tracking-issues: [55496]
 supersedes: []
 superseded-by: []
