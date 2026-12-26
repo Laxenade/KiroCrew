@@ -36,6 +36,17 @@ from typing import Any
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
+from kiro_crew.channel_host.stream_frames import (
+    ACTIVE,
+    END,
+    EVENT,
+    HEARTBEAT,
+    TERMINATED,
+    StreamPosition,
+    idle_bound_secs,
+    read_frame,
+    valid_cursor,
+)
 from kiro_crew.owner_only_files import ensure_directory
 
 logger = logging.getLogger(__name__)
@@ -53,8 +64,6 @@ STOP_QUERY = "message.stop"
 STOP_PAGES_MAX = 20
 #: The heartbeat a push stream asks for; three missed ones end the stream as dead.
 HEARTBEAT_MS = 15_000
-#: The fields of a pushed event the shim keeps (``_meta`` is the stream's own).
-_OCCURRENCE = ("eventId", "name", "timestamp", "data", "cursor")
 _CURSOR = re.compile(r"^[0-9]{1,20}$")
 
 #: What a ``Deliver`` returns for an event it took off the queue without delivering.
@@ -371,35 +380,37 @@ class EventsShim:
         # ``eventId``).
         self.cursor = await asyncio.to_thread(self.cursors.load, self.bot)
         params = {"name": self.event_name, "cursor": self.cursor, "heartbeatMs": HEARTBEAT_MS}
-        beat = [HEARTBEAT_MS / 1000]
+        beat = [idle_bound_secs(HEARTBEAT_MS)]
+        position = StreamPosition()
         framed = False
-        async with client.stream("events/stream", params, lambda: 3 * beat[0]) as frames:
+        async with client.stream("events/stream", params, lambda: beat[0]) as frames:
             async for message in frames:
-                method = message.get("method")
-                body = message.get("params") if isinstance(message.get("params"), dict) else {}
-                if "id" in message and method is None:
-                    if "error" in message:
-                        err = message.get("error") or {}
-                        raise ChannelServerError(str(err.get("message", "stream error"))[:200])
+                frame = read_frame(message)
+                if frame.kind == END:
+                    if frame.error is not None:
+                        raise ChannelServerError(
+                            str(frame.error.get("message", "stream error"))[:200]
+                        )
                     return True
-                if method == "notifications/events/event":
-                    event = {k: body.get(k) for k in _OCCURRENCE}
-                    out: dict[str, Any] = {"events": [event], "cursor": body.get("cursor")}
-                elif method in ("notifications/events/active", "notifications/events/heartbeat"):
-                    granted = body.get("heartbeatMs")
-                    if isinstance(granted, int) and granted > 0:
-                        beat[0] = granted / 1000
-                    # Rows the server looked at: saved once everything before was taken.
-                    out = {"events": [], "cursor": body.get("cursor")}
-                elif method == "notifications/events/terminated":
-                    found = body.get("error")
-                    err = found if isinstance(found, dict) else {}
-                    raise ChannelServerError(str(err.get("message", "terminated"))[:200])
+                if frame.kind == EVENT:
+                    out: dict[str, Any] = {"events": [frame.event], "cursor": frame.cursor}
+                elif frame.kind in (ACTIVE, HEARTBEAT):
+                    if frame.heartbeat_ms is not None:
+                        beat[0] = idle_bound_secs(frame.heartbeat_ms)
+                    if not position.may_save(frame):
+                        framed = True
+                        continue
+                    out = {"events": [], "cursor": frame.cursor}
+                elif frame.kind == TERMINATED:
+                    error = frame.error or {}
+                    raise ChannelServerError(str(error.get("message", "terminated"))[:200])
                 else:
                     continue  # ``events/error`` and the like: the stream goes on
                 framed = True
                 async with self.taking:
                     if not await self._take(out):
+                        # Closed here, so no later frame is read past the held event.
+                        position.not_stored()
                         return False
         return True if framed else None
 
@@ -466,10 +477,11 @@ class EventsShim:
 
 
 class _PrintableCursor:
-    """The ``fullmatch`` of a pattern, for a rule ``str.isprintable`` states better."""
+    """The ``fullmatch`` of a pattern, for the one SEP-3415 cursor rule
+    (:func:`~kiro_crew.channel_host.stream_frames.valid_cursor`)."""
 
     def fullmatch(self, value: object) -> bool:
-        return isinstance(value, str) and 0 < len(value) <= 4096 and value.isprintable()
+        return valid_cursor(value)
 
 
 #: A SEP-3415 cursor is opaque to the client: any printable string of 1 to 4,096
