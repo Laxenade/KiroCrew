@@ -32,7 +32,9 @@ what has waited longer goes first.
 After a person's Stop (:func:`hold_after_stop`) the flush starts nothing until
 the next turn starts in the thread (a person's message, a scheduled check-in, a
 cron or patrol turn, a queued entry; :func:`release_stop_hold`), and that turn's
-end delivers what was held.
+end delivers what was held. A spent usage limit holds reports until its reset
+(:func:`_limit_holds`), and a report wake it refused leaves them owed
+(:func:`_owe_again`).
 Per-gateway state lives on the dashboard state object, never in module globals.
 """
 
@@ -757,6 +759,77 @@ def _again(state: Any) -> set[str]:
     return again
 
 
+def _carried(state: Any) -> dict[str, tuple[dict[str, dict[str, Any]], Any]]:
+    """The reports each thread's last wake turn carried, with the thread's newest
+    row when it started, until that turn ends."""
+    return vars(state).setdefault("_crewmate_carried_reports", {})
+
+
+def _rows(slot: Any) -> list[dict[str, Any]]:
+    messages = getattr(slot, "messages", None)
+    return messages if isinstance(messages, list) else []
+
+
+def _rows_since(
+    rows: list[dict[str, Any]], last: dict[str, Any] | None
+) -> list[dict[str, Any]] | None:
+    """*rows* after *last*, or ``None`` once *last* is gone. By identity: a count would
+    be off once the in-memory window is full and drops its oldest rows."""
+    if last is None:
+        return rows
+    at = next((n for n, m in enumerate(rows) if m is last), None)
+    return None if at is None else rows[at + 1 :]
+
+
+def _is_answer(row: dict[str, Any]) -> bool:
+    """Whether *row* is a tool call or a reply the chat draws, not a row the gateway wrote."""
+    from kiro_crew.dashboard.system_notices import is_speech_row
+
+    role = row.get("role")
+    return role == "tool" or (
+        role == "assistant" and is_speech_row(role, row.get("content"), row.get("meta"))
+    )
+
+
+def _limit_holds(slot: Any) -> bool:
+    """Whether a report wake in *slot* would meet a spent usage limit: the thread ends
+    on a limit that has not reset, or on one that names no reset and is still recent.
+    ``usage_limit_pause.hold_in_force`` is not asked: a chat on another harness can set
+    it, and it outlasts a limit lifted before its reset."""
+    from kiro_crew.dashboard.limit_continue import limit_unreset
+
+    return limit_unreset(_rows(slot))
+
+
+def _owe_again(state: Any, slot: Any) -> None:
+    """The wake turn that carried *slot*'s reports ended: a spent usage limit that
+    refused it leaves them owed. Only a limit row that turn wrote counts, so a wake
+    that ends quietly after an older limit reset is not sent again, and neither is one
+    the Bot had begun to answer: those reports are in its conversation. With the row it
+    started after gone, the reports are owed: sent twice is better than lost. A newer report
+    from the same worker stays the one sent, and counts the turn ends of both."""
+    from kiro_crew.dashboard.limit_continue import usage_limit_row
+
+    carried = _carried(state).pop(slot.key, None)
+    if carried is None:
+        return
+    reports, last = carried
+    rows = _rows(slot)
+    since = _rows_since(rows, last)
+    if usage_limit_row(rows if since is None else since) is None:
+        return
+    if any(_is_answer(m) for m in since or ()):
+        return
+    pending = _pending(state).setdefault(slot.key, {})
+    for worker, entry in reports.items():
+        newer = pending.get(worker)
+        if newer is None:
+            pending[worker] = entry
+        else:
+            newer["turns"] += entry["turns"]
+    logger.info("worker reports owed again on %s: a spent usage limit refused the wake", slot.key)
+
+
 async def _flush(state: Any, key: str) -> bool:
     """Deliver *key*'s pending reports as one hidden turn once the thread is idle."""
     from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
@@ -983,6 +1056,10 @@ async def _flush(state: Any, key: str) -> bool:
             # The thread went idle during the reads above: the next pass reads the tag.
             continue
         if reports and _idle(slot):
+            if _limit_holds(slot):
+                # Read with no wait before the dispatch: a wake now would meet the same
+                # spent limit. The reports wait for the reset or a later turn end.
+                return False
             _pending(state).pop(key, None)
             mirrored = _mirrored(state, slot)
             dispatch_hidden_turn(
@@ -1015,6 +1092,7 @@ async def _flush(state: Any, key: str) -> bool:
             for names in sign_in_names.values():
                 _sign_in_told(state).setdefault(key, set()).update(names)
             logger.info("worker report woke %s (%d worker(s))", key, len(reports))
+            _carried(state)[key] = (reports, next(reversed(_rows(slot)), None))
             return False
         task = getattr(slot, "task", None)
         if not isinstance(task, asyncio.Future) or task.done():
@@ -1247,6 +1325,7 @@ def note_turn_end(
                 link=thread_url(creator.agent, slot.key),
             )
         elif is_crewmate_thread(slot):
+            _owe_again(state, slot)
             if has_pending(state, slot.key):
                 schedule_flush(state, slot.key)
             if slot.key not in _notice_checked(state):
