@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mcp_providers.base import McpProvider
     from kiro_crew.security import DeniedCommandRule
     from kiro_crew.skill_providers.base import SkillProvider
     from kiro_crew.tips_pool import TipsPool
@@ -997,6 +998,35 @@ class SkillDiscoveryProvider(Protocol):
         ...
 
 
+class McpDiscoveryProvider(Protocol):
+    """Edition-contributed MCP store sources for the multi-provider search.
+
+    The MCP half of :class:`SkillDiscoveryProvider`: a catalog of servers the edition
+    offers next to the built-in ones. A package manager that installs servers itself is
+    the :class:`CapabilityManager` seam instead.
+    """
+
+    def mcp_providers(self) -> List["McpProvider"]:
+        """Extra MCP discovery providers the edition contributes.
+
+        WIRED: the dashboard discover registry (``handlers/mcp_discover._build_registry``)
+        registers each returned provider after the built-in sources and the owner's own,
+        gated per provider by the same ``external_access.admits_registry("mcp", name,
+        api_base)`` decision. The MCP store lists it as an ``edition`` source the owner
+        can switch off. ADD-only: a provider whose ``name`` is a built-in source's is
+        skipped with a warning.
+
+        Each returned object implements ``kiro_crew.mcp_providers.base.McpProvider``
+        (async ``search``, which returns the first page for an empty query, and
+        ``fetch_detail``, whose install plan Kiro Crew writes, plus ``is_available()``).
+        Its ``name`` is letters, digits, ``-`` and ``_``, and it SHOULD expose an
+        ``api_base`` naming its catalog endpoint, the identity an allowlist is written
+        against. Read fail-closed through ``safe_context_call`` (fallback ``[]``). The
+        public Default returns ``[]``. v1 addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+
 class TipsProvider(Protocol):
     """The edition's feature-tip pool — the one REPLACE-capable edition seam.
 
@@ -1229,7 +1259,7 @@ class CapabilityManager(Protocol):
     gateway tasks, the same wedge class this prevents). Only the sync
     ``available()`` probe (no subprocess or network call; at most a cheap PATH
     lookup while a CLI is missing) and the optional, I/O-free
-    ``unavailable_reason()`` are unwrapped. That wrapper
+    ``unavailable_reason()`` and ``registry_name()`` are unwrapped. That wrapper
     (``platform.capability_bound.BoundedCapabilityManager``)
     is applied at CONTEXT COMPOSITION — ``PlatformContext.__post_init__`` binds
     every ``CapabilityManager`` once — so EVERY reader of
@@ -1255,6 +1285,11 @@ class CapabilityManager(Protocol):
         MCP discovery search shows it as the edition provider's ``unavailable``
         outcome; a manager without the op (the public Default) is left out of the
         search silently.
+
+        A manager MAY also offer an OPTIONAL synchronous, I/O-free
+        ``registry_name() -> str``: what its users call its MCP registry. The MCP
+        store shows it as the source's name; without it the source reads
+        "Packages".
         """
         ...
 

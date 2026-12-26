@@ -6,8 +6,8 @@ Connect. A few (GitHub, Asana, Google, Slack, HubSpot, Box) do not: the
 OPERATOR registers an app in the vendor console and hands Kiro Crew the result.
 This module is where that result lives and how it reaches the runtime.
 
-Three sources, one precedence
------------------------------
+Sources and precedence
+----------------------
 For each pre-registered provider ``<slug>``:
 
 * environment: ``KIROCREW_CONNECTIONS_<SLUG>_CLIENT_ID`` /
@@ -16,7 +16,15 @@ For each pre-registered provider ``<slug>``:
   image-level value cannot be shadowed by a stale dashboard entry;
 * the public client id in ``config.json`` under
   ``connections.oauth_clients.<slug>.client_id``;
-* the secret in the encrypted vault under :func:`client_secret_name`.
+* the secret in the encrypted vault under :func:`client_secret_name`;
+* last, the app Kiro Crew ships itself: the registry's ``client_id`` and
+  ``client_secret``. No entry ships one today.
+
+A shipped app is one PAIR. Its secret is used only while its id is the one that
+won, never beside an id from the environment or the config, which names another
+app. The other way round, while the shipped id wins, a secret left in the vault
+belongs to another app and is not used. An environment secret still comes first,
+as the environment does everywhere here.
 
 The client id is public (it is in every consent URL) and stays in plain config;
 the secret is a credential and never touches ``config.json``.
@@ -210,6 +218,17 @@ def _vault_secret(vault: Any, name: str) -> str | None:
     return validate_client_secret(value)
 
 
+def _shipped_secret(provider: Provider, id_source: Source | None) -> str | None:
+    """The registry's own app secret, only while the registry's own id is in use.
+
+    ``None`` for every entry that ships no secret, so such a provider resolves
+    exactly as before the field existed.
+    """
+    if id_source != "registry":
+        return None
+    return validate_client_secret(provider.get("client_secret"))
+
+
 def resolve_oauth_client(
     provider: Provider,
     *,
@@ -221,8 +240,8 @@ def resolve_oauth_client(
 
     ``None`` when the provider is not pre-registered, or when what is stored is
     not enough to attempt an authorization: no client id at all, or a
-    confidential client without a secret. The registry's own ``client_id`` is
-    the last resort for the id, never for the secret.
+    confidential client without a secret. The registry's own app is the last
+    resort, as a pair (:func:`_shipped_secret`).
     """
 
     if not is_preregistered(provider):
@@ -252,8 +271,11 @@ def resolve_oauth_client(
     secret: str | None = None
     secret_source: Source | None = None
     env_secret = validate_client_secret(env.get(client_secret_env_name(slug)))
+    shipped = _shipped_secret(provider, id_source)
     if env_secret:
         secret, secret_source = env_secret, "env"
+    elif shipped:
+        secret, secret_source = shipped, "registry"
     else:
         vault_secret = _vault_secret(vault, client_secret_name(slug))
         if vault_secret:
@@ -313,6 +335,8 @@ def oauth_client_view(
 
     if validate_client_secret(env.get(client_secret_env_name(slug))):
         view["client_secret_set"], view["client_secret_source"] = True, "env"
+    elif _shipped_secret(provider, view["client_id_source"]):
+        view["client_secret_set"], view["client_secret_source"] = True, "registry"
     elif client_secret_name(slug) in vault_names:
         view["client_secret_set"], view["client_secret_source"] = True, "vault"
 

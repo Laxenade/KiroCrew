@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         WorkloadIdentity,
     )
     from kiro_crew.security import DeniedCommandRule
+    from kiro_crew.mcp_providers.base import McpProvider
     from kiro_crew.skill_providers.base import SkillProvider
     from kiro_crew.tips_pool import TipsPool
     from kiro_crew.diagnostics import BundleResult
@@ -440,6 +441,13 @@ class DefaultSkillDiscoveryProvider:
         return []
 
 
+class DefaultMcpDiscoveryProvider:
+    """No edition MCP store sources — the built-in ones and the owner's own only."""
+
+    def mcp_providers(self) -> List["McpProvider"]:
+        return []
+
+
 class DefaultTipsProvider:
     """No edition tip pool — the public curated file + docs-scan catalog.
 
@@ -518,7 +526,7 @@ class DefaultCapabilityManager:
 class DefaultExternalAccessPolicy:
     """Admits every external service — today's open-source behaviour.
 
-    The public build queries skills.sh and the official MCP registry and offers
+    The public build queries skills.sh and the built-in MCP sources and offers
     cloud deployment, so the default must stay permissive or an ordinary install
     would lose both browsers and the deploy page. A managed edition overrides this
     to allowlist its own registry and to withhold cloud deployment.

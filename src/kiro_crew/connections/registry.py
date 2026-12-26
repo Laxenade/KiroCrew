@@ -54,7 +54,7 @@ class AuthConfig(TypedDict, total=False):
     registers a public client at runtime, RFC 7591) or ``"preregistered"``: the
     provider refuses dynamic registration, so an OPERATOR registers an OAuth app
     in the vendor console and hands Kiro Crew its client id (and, for a
-    confidential client, its secret) through Settings → Connections. Which
+    confidential client, its secret) through Settings → Connections & MCP. Which
     providers are which is a vendor fact, not a preference, so it lives in the
     registry rather than in config.
 
@@ -119,10 +119,25 @@ class Provider(_RequiredProviderFields, total=False):
     ``client_id`` is a VENDOR-DEFAULT public client id for a provider whose
     ``auth.mode`` is ``preregistered`` -- the value Kiro itself registered, if
     any. It is a PUBLIC identifier forwarded to the runtime as the remote
-    entry's ``clientId``; the corresponding secret is never stored here. An
-    operator-configured client (Settings → Connections) always takes precedence
-    over it, and no entry sets it today, which is why the field is optional
-    rather than required — an entry without it simply carries no default.
+    entry's ``clientId``. An operator-configured client (Settings → Connections & MCP)
+    always takes precedence over it, and no entry sets it today, which is why the
+    field is optional rather than required — an entry without it simply carries
+    no default.
+
+    ``client_secret`` is the other half of that default, for a vendor that asks
+    every app for a secret but accepts a public desktop client's secret as
+    published (GitHub, with PKCE). It is NOT confidential: it ships in the wheel
+    and in the web bundle, and PKCE plus the loopback redirect are what bind a
+    sign-in. The loader therefore takes it only beside a ``client_id`` on a
+    ``preregistered`` entry whose provider supports PKCE. The two are one app
+    (:mod:`kiro_crew.connections.oauth_clients`). A secret that must stay private
+    never goes here.
+
+    ``access_token_supported`` is true for a provider whose MCP server also takes
+    a personal access token in ``Authorization: Bearer``, so its card can offer
+    one in place of the sign-in (:mod:`kiro_crew.connections.access_token`). Set it
+    only for a server whose ``initialize`` refuses an unknown token, because that
+    answer is the check a token gets before it is saved.
 
     ``auth`` declares how the OAuth client comes into being; see
     :class:`AuthConfig`. Absent means dynamic client registration, which is
@@ -177,6 +192,8 @@ class Provider(_RequiredProviderFields, total=False):
     """
 
     client_id: str
+    client_secret: str
+    access_token_supported: bool
     auth: AuthConfig
     prerequisite_copy: str
     revoke_manual_path: str
@@ -251,6 +268,8 @@ _L0_EXPECTATION_FIELDS = {"authorization_server", "dcr", "pkce", "verified_on"}
 # tool names do not collide with any other mounted provider declares none.
 _OPTIONAL_PROVIDER_FIELDS = {
     "client_id",
+    "client_secret",
+    "access_token_supported",
     "auth",
     "prerequisite_copy",
     "revoke_manual_path",
@@ -516,6 +535,29 @@ def _validate_auth(raw: object, index: int) -> None:
         )
 
 
+def _validate_shipped_secret(raw: dict[str, Any], index: int) -> None:
+    """Refuse a shipped ``client_secret`` anywhere but on a public PKCE desktop app.
+
+    The value is published with the package, so the entry must be one where that
+    is safe: a pre-registered app with its own id, at a provider that checks PKCE.
+    The message never repeats the value.
+    """
+    secret = raw["client_secret"]
+    if not isinstance(secret, str) or not re.fullmatch(r"[\x21-\x7e]{1,512}", secret):
+        raise _validation_error(
+            index, "client_secret must be 1-512 printable ASCII characters without spaces"
+        )
+    if "client_id" not in raw:
+        raise _validation_error(index, "client_secret needs the client_id it belongs to")
+    if not is_preregistered(cast(Provider, raw)):
+        raise _validation_error(index, "client_secret is only for a preregistered provider")
+    expectations = raw.get("l0_expectations")
+    if not isinstance(expectations, dict) or expectations.get("pkce") is not True:
+        raise _validation_error(
+            index, "client_secret may ship only for a provider that supports PKCE"
+        )
+
+
 def _validate_provider(raw: object, index: int) -> Provider:
     if not isinstance(raw, dict):
         raise _validation_error(index, "must be an object")
@@ -535,6 +577,8 @@ def _validate_provider(raw: object, index: int) -> Provider:
                 raise _validation_error(
                     index, f"{optional} must be a non-empty string when present"
                 )
+    if "access_token_supported" in raw and not isinstance(raw["access_token_supported"], bool):
+        raise _validation_error(index, "access_token_supported must be a boolean")
     if "category" in raw and raw["category"] not in PROVIDER_CATEGORIES:
         raise _validation_error(
             index, "category must be one of " + ", ".join(sorted(PROVIDER_CATEGORIES))
@@ -554,6 +598,8 @@ def _validate_provider(raw: object, index: int) -> Provider:
 
     if "auth" in raw:
         _validate_auth(raw["auth"], index)
+    if "client_secret" in raw:
+        _validate_shipped_secret(raw, index)
 
     if "org_admin_guide" in raw:
         guide = raw["org_admin_guide"]

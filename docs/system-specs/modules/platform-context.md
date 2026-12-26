@@ -68,6 +68,7 @@ omit the policy.
 | `agent_catalog` | adapter | `DefaultAgentCatalogProvider` (`builtin_agents()` → `[]`) | edition agent-catalog rows |
 | `prompt_sources` | adapter | `DefaultPromptSourceProvider` (`prompt_source_roots()` → `[]`) | edition prompt/SOP roots |
 | `skill_discovery` | adapter | `DefaultSkillDiscoveryProvider` (`skill_providers()` → `[]`) | edition skill discovery providers for the multi-provider search |
+| `mcp_discovery` | adapter | `DefaultMcpDiscoveryProvider` (`mcp_providers()` → `[]`) | edition MCP catalogs for the MCP page's Browse view |
 | `tips` | adapter | `DefaultTipsProvider` (`tips_pool()` → `None`) | the edition's feature-tip pool. The one **REPLACE-capable** seam: a supplied `TipsPool` takes over from the public curated file AND the docs-scan catalog instead of being unioned into them, because a public tip advertises a capability an edition build may not have or may not expose. An empty pool means "this build shows no tips". An optional `TipsPool.weights` (tip id to a finite number above zero, 1.0 when absent) scales how likely the card is to pick a tip, in both its weighted pick and its random explore pick; empty is the uniform pick |
 | `denied_rules` | adapter | `DefaultDeniedRuleProvider` (`denied_rules()` → `[]`) | edition denied-command rules that are default-on but USER-DISABLEABLE (distinct from `security`, the un-weakenable overlay floor) |
 | `import_sources` | adapter | `DefaultImportSourceProvider` (`import_sources()` → `[]`) | edition onboarding-import sources |
@@ -131,7 +132,7 @@ omit the policy.
 
 > `external_access` note — three surfaces the core offers unconditionally, none of
 > which had a composition point. Two are installable-content registries: skill
-> discovery (skills.sh) and MCP server discovery (the official registry) hardcoded
+> discovery (skills.sh) and MCP server discovery (then only the official registry) hardcoded
 > their public provider at registration time, so a managed deployment could not
 > restrict where installable code came from without patching the core. The third is
 > **cloud deployment**: `kiro_crew/deploy/` provisions S3, CloudFront, IAM roles and
@@ -1694,7 +1695,10 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   do, asked only right after `available()` returned False so it reads the state
   that probe left, which `BoundedCapabilityManager` passes through and MCP
   discovery search shows as the edition provider's `unavailable` outcome, see
-  [mcp.md](../../architecture/mcp.md), "Availability is asked on every search");
+  [mcp.md](../../architecture/mcp.md), "Availability is asked on every search"; it
+  MAY also add an OPTIONAL synchronous, I/O-free `registry_name() -> str`, what its
+  users call its MCP registry, which the MCP store shows as the source's name in
+  place of "Packages");
   `async list_mcp()/list_skills()/list_agents() -> List[Dict[str, Any]]`
   (structured entries — the manager parses its own output; the core keeps no
   text grammar; **`list_skills()` containment invariant:** every skill row MUST
@@ -1759,7 +1763,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   unbounded read would accumulate pending gateway tasks on every poll (the same
   wedge class the bound exists to prevent), even though reads mutate nothing.
   `sync_plugins` takes the INSTALL bound (it may shell a package manager once per
-  drifted package). Only the synchronous `available()` probe (no subprocess or network call; at most a cheap PATH lookup while a CLI is missing) and the optional, I/O-free `unavailable_reason()` beside it are unwrapped. `/api/mcp/apply` orders the two mutations to be both
+  drifted package). Only the synchronous `available()` probe (no subprocess or network call; at most a cheap PATH lookup while a CLI is missing) and the optional, I/O-free `unavailable_reason()` and `registry_name()` beside it are unwrapped. `/api/mcp/apply` orders the two mutations to be both
   lock-safe and race-safe: it runs the companion `uninstall_mcp` calls FIRST, in
   a phase BEFORE acquiring the process-wide MCP file lock (`_get_mcp_lock`) —
   deduped by name, bounded-concurrent (`_MCP_DEFERRED_UNINSTALL_CONCURRENCY`)
@@ -1815,7 +1819,7 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   own registry output into entries; the core passes them through as
   `{"servers": [...]}`). MCP discovery reads each row's `id`, `title`,
   `description`, `installed` and an optional `featured`: a row whose `featured`
-  is literally `true` joins the Add Server dialog's starting list after the
+  is literally `true` joins the Browse view's starting list after the
   bundled rows (`CapabilityProvider.featured`), and is all an edition that
   withholds the official registry shows there. That list reads the unfiltered
   listing, so a featured row must fall within its first `_LIST_LIMIT_GUARD`
@@ -1976,6 +1980,15 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   companion returns its resolved package prompt roots. **Split out of
   `McpToolingProvider` into its own Protocol** (a distinct concern). v1 addition;
   `Default` returns `[]`.
+- `McpDiscoveryProvider.mcp_providers() -> List[McpProvider]` — WIRED: the MCP twin of
+  `skill_providers` below, read by `handlers/mcp_discover.edition_providers`. Each
+  returned `kiro_crew.mcp_providers.base.McpProvider` is a source of the Browse view after the
+  built-in and owner-added ones, gated by `external_access.admits_registry("mcp", name,
+  api_base)`, listed by `/api/mcp/sources` as `kind: edition` and switchable there. Its
+  `name` is the source id (letters, digits, `_` and `-`); one that collides with another
+  source, starts with `custom-` or is malformed is skipped with a warning. ADD-only, read
+  fail-closed through `safe_context_call`, default `[]`. A provider whose installs run
+  outside an MCP entry is `CapabilityManager`'s, not this seam's.
 - `SkillDiscoveryProvider.skill_providers() -> List[SkillProvider]` — WIRED: the
   dashboard discover registry (`handlers/discover._build_registry`) registers each
   returned provider after the built-in one, gated per provider by the same

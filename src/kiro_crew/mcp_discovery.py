@@ -70,7 +70,7 @@ def _spawn_excluded(servers: list[McpServerInfo]) -> set[str]:
 
     The count comes from ``mcp_quarantine``, not a second counter here: that
     store is already the per-server consecutive-probe-failure ledger, already
-    skips ``needs_auth``, and already has an operator reset. ``probe_all``'s
+    clears on ``needs_auth``, and already has an operator reset. ``probe_all``'s
     caller folds each round's verdicts back into it, so this sees the previous
     pass. Reads a file, so callers run it off the loop; an unreadable store
     probes everything, because refusing would make one bad file a fleet outage.
@@ -98,7 +98,7 @@ def _spawn_excluded(servers: list[McpServerInfo]) -> set[str]:
         logger.warning(
             "MCP server %s failed %d consecutive probes, so discovery will no longer "
             "spawn it until its command, args, env or url changes. If you fix it "
-            "another way, select Retry server on its row in MCP Servers (POST "
+            "another way, press Reconnect in its details in MCP Servers (POST "
             "/api/mcp/quarantine/clear) — the exclusion outlives a gateway restart; "
             "or set agent.mcp_quarantine_after_failures to 0 to stop quarantining.",
             name,
@@ -1184,6 +1184,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         mcp_entry_is_registry_governed,
         warn_invalid_disabled,
     )
+    from kiro_crew.mcp_discovery_sse import (  # noqa: F401
+        SSE_FALLBACK_STATUSES,
+        SseChannel,
+        open_sse_channel,
+    )
     from kiro_crew.mcp_entry import (  # noqa: F401
         lists_before_handlers,
     )
@@ -1214,7 +1219,10 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.mcp_provenance import (  # noqa: F401
         WITHHELD_KEY,
-        is_withheld_mute,
+        is_rebuild_mute,
+    )
+    from kiro_crew.mcp_server_policy import (  # noqa: F401
+        policy_refuses,
     )
     from kiro_crew.mcp_utils import (  # noqa: F401
         kiro_entry_client_id,

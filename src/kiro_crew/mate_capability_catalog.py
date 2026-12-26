@@ -211,6 +211,7 @@ _WITHHELD_HOW = {
     "insecure_url": "its url is not https",
     "stub_withdrawn": "removed by the worker's latest settings",
     "feature_off": _FEATURE_OFF_HOW,
+    "policy": "your organization's policy does not allow it",
     "no_transport": "it has no command or url",
     "tool_limit": "one of its tools is switched off, and this harness cannot switch off one tool",
     "name_refused": _NAME_REFUSED_HOW,

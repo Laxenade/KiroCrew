@@ -147,6 +147,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
   'BrowserPanel.tsx': 'browser',
+  // The two pages of Connections & MCP: it draws their names, where a search for
+  // either page lands (`connections.connections`, `connections.mcp-servers`).
+  'ConnectionsMcpPanel.tsx': 'connections',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
   // origin list. Mapped with it so a control any of them gains stays indexed.
@@ -182,8 +185,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // the hand-written `security.config-pending` entry stays anchored to its source.
   'SecurityPanelConfigPending.tsx': 'security',
   'OAuthAppPanel.tsx': 'connections',
-  // The MCP sign-ins switch SettingsPage mounts under the Connections page.
-  'McpSignInsSection.tsx': 'connections',
+  // The MCP sign-ins switch ConnectionsMcpPanel mounts under the Connections page.
+  'McpSignInsSection.tsx': { tab: 'connections', params: { sub: 'connections' } },
   'SecretsPanel.tsx': 'secrets',
   'NotificationsPanel.tsx': 'notifications',
   'ShortcutsPanel.tsx': 'shortcuts',

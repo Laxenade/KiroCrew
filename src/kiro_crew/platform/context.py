@@ -56,6 +56,7 @@ if TYPE_CHECKING:  # avoid import cycles — config.loader imports heavy modules
         ImportSourceProvider,
         JailProvider,
         KnowledgeProvider,
+        McpDiscoveryProvider,
         McpToolingProvider,
         MemoryFilesProvider,
         MobileConnectProvider,
@@ -313,6 +314,8 @@ class PlatformContext:
     agent_catalog: "AgentCatalogProvider"
     prompt_sources: "PromptSourceProvider"
     skill_discovery: "SkillDiscoveryProvider"
+    # Edition MCP store sources. v1 addition (no CONTRACT_VERSION bump).
+    mcp_discovery: "McpDiscoveryProvider"
     # The edition's feature-tip pool. The one REPLACE-capable seam in this
     # contract: a supplied pool takes over from the public curated file AND the
     # docs-scan catalog rather than being unioned into them, because a public tip

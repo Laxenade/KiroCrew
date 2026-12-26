@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 import kiro_crew._facade_mirror as _facade_mirror
-from kiro_crew import mcp_quarantine, platform_compat
+from kiro_crew import mcp_quarantine, mcp_server_policy, platform_compat
 from kiro_crew.agent import (
     AGENT_FILENAME,
     CrewConfigUnreadable,
@@ -997,7 +997,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
             logger.warning("capability-manager mcp uninstall failed for %r: %s", name, exc)
 
     # Remove from both the Kiro global (~/.kiro/settings/mcp.json) and the
-    # Kiro Crew store (<data home>/mcp.json). The Add Custom path writes a
+    # Kiro Crew store (<data home>/mcp.json). The Add your own path writes a
     # server ONLY to the store, so removing one of those left the entry (and
     # its projection into the agent spec) in place while the response said
     # removed:false. ``removed`` is true when EITHER store held the entry.
@@ -1183,18 +1183,12 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
 
     # PUT — register or update
     #
-    # Validate the name on the WRITE path only. ``_is_valid_mcp_name`` is the
-    # predicate the validation-dependent readers enforce — several call sites in
-    # this module, plus ``mcp_custom``, ``mcp_discover`` and ``connections`` — so
-    # a key written outside it is filtered out by those and the entry cannot be
-    # managed through them. The listing, toggle and remove paths do not apply it,
-    # which is what keeps such an entry visible and clearable. Checked before the
-    # body is parsed so a malformed name costs no further work.
+    # Validate the name on the WRITE path only. Several readers enforce
+    # ``_is_valid_mcp_name``, so a key written outside it could not be managed
+    # through them. Checked before the body is parsed.
     #
-    # The removal paths stay permissive: DELETE above and ``api_mcp_remove`` both
-    # accept a name this guard would reject, which is how a junk key — including
-    # one written before this guard existed — can still be cleared. Guarding a
-    # remover would strand exactly what the writer guard is meant to prevent.
+    # DELETE above and ``api_mcp_remove`` stay permissive: that is how a junk key,
+    # including one written before this guard existed, can still be cleared.
     # Same writer-validates / remover-does-not split that ``security_trusted_apps.py``'s
     # trusted-app grant and revoke pair documents.
     if not _is_valid_mcp_name(name):
@@ -1223,7 +1217,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
     # Saved as before (back-compat), but a field of the wrong shape is named in
     # the reply: this file is the one kiro-cli reads too, and a list command,
     # string args or list env lands there unchanged. The shape rule is the
-    # Add Custom form's; body-scope import because mcp_custom imports this module.
+    # Add your own form's; body-scope import because mcp_custom imports this module.
     from kiro_crew.dashboard.handlers.mcp_custom import _validate_spec
 
     shape_error = _validate_spec({**entry, **({"env": body["env"]} if body.get("env") else {})})
@@ -1239,6 +1233,12 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
             entry["env"] = await asyncio.to_thread(emit_env, body["env"])
         else:
             entry["env"] = body["env"]
+
+    blocked = await asyncio.to_thread(
+        mcp_server_policy.policy_refusal_response, {name: entry}, action="mcp_server_register"
+    )
+    if blocked is not None:
+        return blocked
 
     # Write to global mcp.json
     from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811

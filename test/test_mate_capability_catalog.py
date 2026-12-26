@@ -248,14 +248,14 @@ def test_a_gateway_server_is_copied_from_the_gateways_own_entry(crewmate, propos
     assert catalog.validate_params("crewmate.capabilities", params)["origins"] == params["origins"]
 
 
-def test_a_registry_server_takes_the_official_install_plan(crewmate, proposed, monkeypatch):
+def test_a_registry_server_takes_the_registry_install_plan(crewmate, proposed, monkeypatch):
     calls: list[str] = []
 
     async def plan(server_id):
         calls.append(server_id)
         return "acme-mcp", {"command": "npx", "args": ["-y", "acme-mcp"]}, "npm", []
 
-    monkeypatch.setattr("kiro_crew.dashboard.handlers.mcp_discover.official_install_plan", plan)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.mcp_discover.registry_install_plan", plan)
     state = FakeState()
     _thread(state)
     status, body = _ask(
@@ -522,7 +522,7 @@ def test_a_registry_name_this_gateway_already_runs_is_refused(crewmate, proposed
     async def plan(_server_id):
         return "github", {"command": "other"}, "npm", []
 
-    monkeypatch.setattr("kiro_crew.dashboard.handlers.mcp_discover.official_install_plan", plan)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.mcp_discover.registry_install_plan", plan)
     state = FakeState()
     _thread(state)
     status, body = _ask(

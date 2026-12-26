@@ -1,0 +1,15 @@
+{
+  "github": {
+    "createPage": "https://github.com/settings/developers",
+    "tokenPage": "https://github.com/settings/personal-access-tokens/new",
+    "tokenExample": "github_pat_…",
+    "homepage": "https://github.com/kirodotdev/KiroCrew"
+  },
+  "asana": {
+    "createPage": "https://app.asana.com/0/my-apps",
+    "appType": "MCP app"
+  },
+  "slack": {
+    "createPage": "https://api.slack.com/apps"
+  }
+}

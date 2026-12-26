@@ -24,6 +24,7 @@ superseded-by: []
   checked at `8f6fe6dbfe` (main).
 - Author: iamwhatever
 - Amended 2026-11-12 (owner decision): MCP Servers is a Customize tab beside Skills (`/capabilities?tab=mcp-servers`), not its own rail row. `/mcp` redirects there and keeps `?view=`. §4 below is superseded on placement only; the page content (§5) is unchanged.
+- Amended 2026-12-26 (owner decision, [#59280](https://github.com/kirodotdev/KiroCrew/issues/59280)): the Settings tab is **Connections & MCP**, under Agent Harness, with two pages, Connections and MCP Servers. The Customize tab stays, and both places show the same MCP Servers page. That page has three views, **Installed**, **Browse** and **Sharing**; the sharing hero of §5 is at the top of the Sharing view, not above every view. Connections and MCP servers stay two separate lists.
 
 ## 1. Today
 

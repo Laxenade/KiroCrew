@@ -177,18 +177,32 @@ class TestLaunch:
 
 
 class TestNonVerdictStatuses:
-    @pytest.mark.parametrize("status", ["needs_auth", "unknown", "outdated", "disabled", ""])
+    @pytest.mark.parametrize("status", ["unknown", "outdated", "disabled", ""])
     def test_status_is_neither_a_failure_nor_a_success(self, store, status):
-        """These are "no result", not "a bad result".
-
-        ``needs_auth`` is the load-bearing one: a server asking for OAuth sign-in
-        is working correctly and saying so. Counting it would label every
-        connection the user has not signed into yet as failing.
-        """
+        """These are "no result", not "a bad result"."""
         mcp_quarantine.record_verdicts(_fail("srv"))
         before = mcp_quarantine.state_for("srv")
         mcp_quarantine.record_verdicts([("srv", status, "")])
         assert mcp_quarantine.state_for("srv") == before
+
+    def test_a_server_asking_for_sign_in_is_never_counted(self, store):
+        """``needs_auth`` is a server working correctly, so it is not a failure."""
+        for _ in range(4):
+            mcp_quarantine.record_verdicts([("srv", "needs_auth", "")])
+        assert mcp_quarantine.snapshot() == {}
+
+    def test_a_server_asking_for_sign_in_leaves_quarantine(self, store):
+        """An answer that asks for sign-in disproves "consistently unreachable".
+
+        Three failures (a VPN that was down) then a real 401 challenge: a server left
+        in quarantine is probed by no pass, so its row would keep the old error although
+        the server is up and only wants a sign-in.
+        """
+        for _ in range(3):
+            mcp_quarantine.record_verdicts(_fail("srv"))
+        assert mcp_quarantine.state_for("srv")["failing"] is True
+        mcp_quarantine.record_verdicts([("srv", "needs_auth", "")])
+        assert mcp_quarantine.state_for("srv") is None
 
     def test_a_nameless_row_is_skipped(self, store):
         mcp_quarantine.record_verdicts([("", "error", "")])
@@ -869,17 +883,17 @@ class TestAnnotation:
     def test_a_record_from_another_launch_stays_off_the_row(self, store, recorded_launch):
         """A server added again under an old name shows none of the old error.
 
-        Records are keyed by name and a ``needs_auth`` answer never clears one, so
-        the re-added server's row kept the earlier launch's error and count.
+        Records are keyed by name, so a row drawn before the re-added server's
+        first verdict would show the earlier launch's error and count.
         """
         from kiro_crew.dashboard.handlers import mcp as mcp_mod
         from kiro_crew.mcp_discovery import McpServerInfo
 
         mcp_quarantine.record_verdicts(_fail("linear", error="does not resolve"), recorded_launch)
         readded = McpServerInfo(name="linear", url="https://mcp.example.invalid/mcp")
-        rows: list[dict] = [{"name": "linear", "status": "needs_auth"}]
+        rows: list[dict] = [{"name": "linear", "status": "unknown"}]
         mcp_mod._annotate_quarantine(rows, [readded])
-        assert rows == [{"name": "linear", "status": "needs_auth"}]
+        assert rows == [{"name": "linear", "status": "unknown"}]
         assert mcp_quarantine.state_for("linear") is not None
 
     def test_a_failing_row_carries_the_count_before_the_threshold(self, store):
@@ -1118,16 +1132,17 @@ class TestShutdownRounds:
     async def test_a_round_keeps_another_launchs_failure_off_its_row(self, probe_env, monkeypatch):
         """A round's row shows no failure recorded under another launch of its name.
 
-        The server added again answers ``needs_auth``, which neither counts nor
-        clears, so the old launch's record stays in the store and off the row.
+        The server added again was not probed this round (``outdated``), which
+        neither counts nor clears, so the old launch's record stays in the store
+        and off the row.
         """
         old_launch = {"srv": "local:old-bin"}
         mcp_quarantine.record_verdicts(_fail("srv", "error", "does not resolve"), old_launch)
-        self._install_round(monkeypatch, "needs_auth")
+        self._install_round(monkeypatch, "outdated")
         await probe_env._bg_mcp_probe(self._state(self._sessions()))
 
         [row] = probe_env._mcp_probe_cache
-        assert row["status"] == "needs_auth"
+        assert row["status"] == "outdated"
         stamped = {"lastError", "lastErrorHint", "lastFailedAt", "probeFailures", "probeFailing"}
         assert stamped.isdisjoint(row)
         assert mcp_quarantine.state_for("srv")["fails"] == 1

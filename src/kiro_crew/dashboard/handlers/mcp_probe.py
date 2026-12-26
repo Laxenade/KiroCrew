@@ -21,7 +21,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew import mcp_quarantine
+from kiro_crew import mcp_quarantine, mcp_server_policy
 from kiro_crew.agent import gateway_routed_names, kiro_agents_dir_path
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.agent_spec_format import iter_agent_spec_files
@@ -90,8 +90,7 @@ def _quarantine_verdicts(rows: list[dict[str, Any]]) -> list[tuple[str, str, str
     handshake, so a server broken for a week would look healthy the moment the
     sandbox went unavailable. Dropping it also means such a round cannot ADD to
     the count: no handshake was attempted, so there is no outcome either way.
-    This is the same rule that excludes ``needs_auth`` -- only a status that
-    actually reports a handshake attempt may move the counter.
+    Only a status that reports a handshake attempt may move the counter.
 
     A ``refused`` row is dropped too. The server started and answered the
     handshake with an error, such as an upstream sign-in that expired. The
@@ -771,6 +770,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     # both absent on the surface a user actually lands on.
     if result:
         await asyncio.to_thread(_annotate_quarantine, result, servers)
+        await asyncio.to_thread(mcp_server_policy.annotate_rows, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -969,6 +969,7 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
         if not overlapped_shutdown:
             await asyncio.to_thread(_record_probe_verdicts, result, servers)
         await asyncio.to_thread(_annotate_quarantine, result, servers)
+        await asyncio.to_thread(mcp_server_policy.annotate_rows, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -1180,6 +1181,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
     # to completion before this handler returns.
     if result:
         await asyncio.to_thread(_annotate_quarantine, result, servers)
+        await asyncio.to_thread(mcp_server_policy.annotate_rows, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)

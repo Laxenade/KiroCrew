@@ -39,11 +39,14 @@ failure is routinely transient (a cold npm cache, a laptop that just woke, a
 registry blip). The claim being made is that a server is *consistently*
 unreachable, which is the case worth reporting.
 
+``needs_auth`` clears a streak the way ``ok`` does: the server answered and wants
+a token, so "consistently unreachable" is not true of it. It is never a failure --
+counting it would quarantine every OAuth connection the user has not signed into
+yet.
+
 Statuses that carry no verdict are ignored rather than counted as either
-outcome -- ``disabled`` (never probed), ``unknown`` / ``outdated`` (no fresh
-result), and ``needs_auth``, which is a server working correctly and telling us
-it wants a token. Counting ``needs_auth`` would quarantine every OAuth
-connection the user has not signed into yet.
+outcome: ``disabled`` (never probed) and ``unknown`` / ``outdated`` (no fresh
+result).
 """
 
 from __future__ import annotations
@@ -66,8 +69,11 @@ logger = logging.getLogger(__name__)
 STORE_FILENAME = "mcp-quarantine.json"
 STORE_VERSION = 1
 
-# A failed probe. Anything not in here and not "ok" carries no verdict at all.
+# A failed probe. A status in neither set carries no verdict at all.
 FAILING_STATUSES = frozenset({"error", "timeout"})
+
+# A probe the server answered. ``needs_auth`` is an answer: it asks for sign-in.
+ANSWERED_STATUSES = frozenset({"ok", "needs_auth"})
 
 # Bound the stored error so a pathological server cannot grow the state file
 # without limit. The UI shows the live probe error anyway; this copy exists so
@@ -374,10 +380,10 @@ def record_verdicts(
 ) -> None:
     """Fold ``(name, status, error)`` triples into the store; one write.
 
-    ``ok`` deletes a server's record outright rather than decrementing it -- the
-    claim being made is "consistently unreachable", and one good handshake
-    disproves it. A status outside ``FAILING_STATUSES`` and not ``ok`` carries no
-    verdict and is skipped, so it neither advances nor clears the count.
+    A status in ``ANSWERED_STATUSES`` deletes a server's record outright rather
+    than decrementing it -- the claim being made is "consistently unreachable",
+    and one answer disproves it. A status in neither set carries no verdict and is
+    skipped, so it neither advances nor clears the count.
 
     ``launches`` maps a name to the launch its verdict was probed under (see the
     module docstring). A failure under a launch other than the stored one starts
@@ -407,7 +413,7 @@ def record_verdicts(
         for name, status, error in verdicts:
             if not isinstance(name, str) or not name:
                 continue
-            if status == "ok":
+            if status in ANSWERED_STATUSES:
                 if servers.pop(name, None) is not None:
                     changed = True
                 continue
