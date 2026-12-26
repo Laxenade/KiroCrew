@@ -148,6 +148,7 @@ from kiro_crew.dashboard.chat_turn.account_identity import (
 from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _binding_rebuild_allowed,
     _on_acp_binding_mismatch,
+    _on_acp_context_overflow,
     _on_acp_image_unsupported,
     _on_acp_posttoken_fallback,
     _on_acp_posttoken_transient,
@@ -157,6 +158,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_acp_transient_retry,
     _on_process_died,
     _on_request_timeout,
+    _overflow_rebuild_allowed,
     _pre_token_transient_step,
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
@@ -1711,6 +1713,10 @@ async def _run_chat(
             turn
         ):
             await _on_acp_binding_mismatch(turn, exc)
+        elif getattr(exc, "context_overflow", False) is True and await _overflow_rebuild_allowed(
+            turn
+        ):
+            await _on_acp_context_overflow(turn, exc)
         elif (
             getattr(exc, "image_format_unsupported", False)
             and not _attachments

@@ -366,6 +366,72 @@ class TestRunChatTransientRetryImageDiscard:
         )
 
 
+class TestRunChatContextOverflowDiscard:
+    """A conversation too big for one request is rebuilt once from the chat text."""
+
+    _make_state = staticmethod(_TransientSuite._make_state)
+    _wire_sessions = staticmethod(_TransientSuite._wire_sessions)
+    _client = staticmethod(_TransientSuite._client)
+    _drain_bg = staticmethod(_TransientSuite._drain_bg)
+    _err_texts = _TransientSuite._err_texts
+    _assistant_texts = _TransientSuite._assistant_texts
+
+    async def _run(self, tmp_path, monkeypatch, *, failures: int, tool_first: bool):
+        from kiro_crew.acp.client import AcpError
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.providers.base import (
+            EVENT_COMPLETE,
+            EVENT_TEXT_CHUNK,
+            EVENT_TOOL_CALL,
+            LLMEvent,
+        )
+
+        calls: list[str] = []
+
+        async def _stream(msg):
+            calls.append(msg)
+            if len(calls) <= failures:
+                if tool_first:
+                    yield LLMEvent(kind=EVENT_TOOL_CALL, title="read_file", tool_kind="read")
+                exc = AcpError("Prompt is too long", transient=False)
+                exc.structural_terminal = True
+                exc.context_overflow = True
+                raise exc
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="recovered")
+            yield LLMEvent(kind=EVENT_COMPLETE)
+
+        state = self._make_state(tmp_path, monkeypatch)
+        self._wire_sessions(state, self._client(_stream))
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        await _run_chat(state, slot, "look at the screenshots")
+        await self._drain_bg(state)
+        return state, slot, calls
+
+    @pytest.mark.parametrize("tool_first", [False, True])
+    @pytest.mark.asyncio
+    async def test_overflow_rebuilds_the_conversation_once(self, tmp_path, monkeypatch, tool_first):
+        state, slot, calls = await self._run(
+            tmp_path, monkeypatch, failures=1, tool_first=tool_first
+        )
+
+        assert len(calls) == 2
+        # After a tool ran, the request is not sent again.
+        assert ("Tool results are NOT in it" in calls[1]) is tool_first
+        assert ("read_file" in calls[1]) is tool_first
+        state.sessions.discard_conversation.assert_awaited_once()
+        assert any("grew too big" in t for t in self._err_texts(slot))
+        assert any("recovered" in t for t in self._assistant_texts(slot))
+
+    @pytest.mark.asyncio
+    async def test_a_second_overflow_ends_on_the_error(self, tmp_path, monkeypatch):
+        state, slot, calls = await self._run(tmp_path, monkeypatch, failures=9, tool_first=False)
+
+        assert len(calls) == 2
+        state.sessions.discard_conversation.assert_awaited_once()
+        assert any(t.startswith("Error:") for t in self._err_texts(slot))
+
+
 class TestRunChatTransientRetryPoisonedDiscard:
     """TestRunChatTransientRetry: a conversation poisoned across exhausted cycles is discarded once."""
 

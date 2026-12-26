@@ -230,11 +230,25 @@ async def _recover_posttoken_transient(
     # allowance is left UNconsumed so a later turn can still recover once.
 
 
-async def _binding_rebuild_allowed(turn) -> bool:
-    """Whether a thinking-binding mismatch may discard and replay once.
+async def _overflow_rebuild_allowed(turn) -> bool:
+    """Whether an oversized conversation may discard and continue once.
 
-    Only an outer turn with no model activity yet: a reply, thought or
-    tool call that already landed could repeat a side effect. The
+    The overflow usually arrives mid-turn, after tools have run, so activity
+    does not veto it: the handler then continues instead of replaying.
+    """
+    return await _rebuild_allowed(turn, "context_overflow_recovery", after_activity=True)
+
+
+async def _binding_rebuild_allowed(turn) -> bool:
+    """Whether a thinking-binding mismatch may discard and replay once."""
+    return await _rebuild_allowed(turn, "thinking_binding_recovery", after_activity=False)
+
+
+async def _rebuild_allowed(turn, probe: str, *, after_activity: bool) -> bool:
+    """Whether a recovery may discard the conversation and replay once.
+
+    Only an outer turn. Without *after_activity*, a reply, thought or
+    tool call that already landed vetoes: a replay could repeat a side effect. The
     one-shot is shared with the image-history and poisoned-conversation
     recoveries, so a failed fresh conversation cannot loop. Attached
     sub-agents still use the native conversation, so a discard waits for
@@ -264,14 +278,12 @@ async def _binding_rebuild_allowed(turn) -> bool:
 
     if (
         _prompt_depth != 0
-        or _turn_emitted
-        or _turn_thought
-        or turn._turn_tool_calls
+        or (not after_activity and (_turn_emitted or _turn_thought or turn._turn_tool_calls))
         or _escalation.one_shot_spent
         or not _intent_unchanged()
     ):
         return False
-    if await subagents_attached_async(state, slot, session_key, "thinking_binding_recovery"):
+    if await subagents_attached_async(state, slot, session_key, probe):
         return False
     return _intent_unchanged() and effective_session_key(slot) == session_key
 
@@ -751,6 +763,95 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
             stop_gen=_binding_stop_gen,
             session_stop_gen=_binding_session_stop_gen,
         )
+
+
+#: Tool calls of the interrupted turn named to the fresh conversation.
+_OVERFLOW_LISTED_CALLS = 30
+
+
+def _overflow_continue_prompt(slot) -> str:
+    """The continuation for a fresh conversation, which has none of the tool history.
+
+    The text replay carries no tool rows, so the calls this turn made are named
+    here: without them the model repeats a push, a send or the same oversized read.
+    """
+    from kiro_crew.dashboard.chat_utils_injected_rows import POSTTOKEN_RECOVERY_PREFIX
+
+    calls: list[str] = []
+    for row in reversed(slot.messages):
+        if row.get("role") in ("user", "nudge", "subagent"):
+            break
+        if row.get("role") == "tool":
+            calls.append("- " + str(row.get("content", "")).strip().split("\n", 1)[0][:200])
+    listed = "\n".join(reversed(calls[:_OVERFLOW_LISTED_CALLS]))
+    return (
+        f"{POSTTOKEN_RECOVERY_PREFIX}\n"
+        "This conversation was rebuilt from the chat text because it grew too big. "
+        "Tool results are NOT in it. These tool calls of the interrupted request "
+        f"already ran:\n{listed}\n"
+        "Check the current state before repeating anything that changes it, read "
+        "large files and images in small parts, then finish the request."
+    )
+
+
+async def _on_acp_context_overflow(turn: _ChatTurn, exc) -> None:
+    """The conversation does not fit in one request."""
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    slot = turn.slot
+    session_key = turn.session_key
+    # Every later turn re-sends the same history, so drop the native
+    # conversation and continue on a fresh one seeded from the transcript's
+    # text, which carries no image bytes.
+    await _persist_partial_reply(turn, "error: context overflow")
+    turn._escalation.arm_discard(clear_streak=True)
+    needs_conversation_discard = True
+    turn.needs_conversation_discard = needs_conversation_discard
+    slot.append(
+        "error",
+        "⟳ This chat grew too big for one request — restarting the model "
+        "session from the chat text and continuing…",
+        "msg msg-err",
+        meta={
+            "kind": TRANSIENT_RETRY_KIND,
+            **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CONTEXT_OVERFLOW_RESTARTING),
+        },
+    )
+    if not turn._turn_emitted and _replay_owes_delivery(turn):
+        _requeue_owed_completion(turn)
+        return
+    if turn._turn_emitted or turn._turn_thought or turn._turn_tool_calls:
+        text, payload = _overflow_continue_prompt(slot), RecoveryPayload.CONTINUATION
+        extra_meta = provenance = None
+    else:
+        text = turn._message_without_merge_cards
+        payload = payload_for_replay(turn._is_synthetic)
+        provenance = turn._current_recovery_provenance
+        extra_meta = None
+        if turn._attachment_meta:
+            extra_meta = {k: list(v) for k, v in turn._attachment_meta.items()}
+        elif turn._attachments:
+            extra_meta = {"files": list(turn._attachments)}
+    # Snapshot BEFORE the enqueue: the discard is awaited before the drain
+    # dispatches, and a Stop landing there must veto the replay.
+    stop_gen = getattr(slot, "_stop_generation", 0)
+    session_stop_gen = _session_stop_generation(turn)
+    qid = _queue_recovery(
+        turn,
+        0,
+        text,
+        kind=SYNTHETIC_RECOVERY_KIND,
+        payload=payload,
+        extra_meta=extra_meta,
+        provenance=provenance,
+    )
+    replays_of(slot).arm(
+        ReplayFamily.CONTEXT_OVERFLOW,
+        entry_id=qid or "",
+        session_key=session_key,
+        stop_gen=stop_gen,
+        session_stop_gen=session_stop_gen,
+    )
 
 
 async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) -> None:
