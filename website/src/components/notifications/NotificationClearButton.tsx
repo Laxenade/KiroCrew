@@ -24,6 +24,8 @@ export interface NotificationClearButtonProps {
   'aria-label'?: string
   /** Text the armed capsule shows ("Clear", "Clear all"). */
   confirmText: string
+  /** Nothing is lost by it: the control never takes the danger color. */
+  harmless?: boolean
   /** Runs on the second press, never the first. */
   onClick: () => void
   /** Keeps the idle ⓧ visible at rest instead of on the host's hover. */
@@ -48,7 +50,7 @@ export interface NotificationClearButtonProps {
  * control is focused, and stay visible on touch screens and while armed.
  */
 const NotificationClearButton = forwardRef<HTMLButtonElement, NotificationClearButtonProps>(function NotificationClearButton({
-  children, icon = 'x', 'aria-label': ariaLabel, confirmText, onClick, alwaysVisible = false, className = '', ...rest
+  children, icon = 'x', 'aria-label': ariaLabel, confirmText, harmless = false, onClick, alwaysVisible = false, className = '', ...rest
 }, ref) {
   const [armed, setArmed] = useState(false)
   const reduceMotion = useReducedMotion()
@@ -88,10 +90,10 @@ const NotificationClearButton = forwardRef<HTMLButtonElement, NotificationClearB
         // capsule takes Show less's 8 px (`rounded-lg`) corner.
         style={{ borderRadius: iconOnly && !armed ? 999 : 8 }}
         className={`${CLEAR_SURFACE} inline-flex items-center justify-center gap-1 whitespace-nowrap text-[12px] font-medium leading-none ${NOTIF_CONTROL_HEIGHT} ${armed
-          ? 'px-3 text-text hover:text-danger-text'
+          ? `px-3 text-text ${harmless ? '' : 'hover:text-danger-text'}`
           : iconOnly
             ? `${NOTIF_CONTROL_WIDTH} text-muted hover:text-text`
-            : 'px-2.5 text-muted hover:text-danger-text'}`}
+            : `px-2.5 text-muted ${harmless ? 'hover:text-text' : 'hover:text-danger-text'}`}`}
       >
         {armed ? confirmText : iconOnly ? glyph : glyph ? <>{glyph} {children}</> : children}
       </motion.span>

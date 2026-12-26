@@ -40,6 +40,8 @@ export function createNotificationsEndpoints({ post, put, del, j, jfetch: fetch 
     // Smart notification: the waiting items as the gateway builds them, read by
     // the web inbox for each item's brief and chat context.
     notificationInbox: () => fetch('/api/notifications/inbox').then(j) as Promise<NotificationInboxRead>,
+    // Takes waits off that list without answering them.
+    dismissInboxItems: (ids: readonly string[]) => post('/api/notifications/inbox/dismiss', { ids }).then(j),
     updateNotificationChannelSettings: (channel: string, settings: { muted?: boolean; priority?: string | null; deliver_to?: string[]; deliver_min_priority?: string }) =>
       put('/api/notifications/channels/settings', { channel, ...settings }).then(j),
     // The gateway's Do Not Disturb: `until` is a timed end in epoch seconds (null

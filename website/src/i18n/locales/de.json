@@ -5069,6 +5069,12 @@
         "reject_request_leads_to": "Ablehnen: Die Anfrage läuft nicht, und wer sie gestellt hat, erfährt, dass sie abgelehnt wurde.",
         "row_meta": "{{chat}} · {{time}}",
         "title": "Wartet auf dich",
+        "remove_item": "Von dieser Liste nehmen. Der Chat wartet weiter.",
+        "clear_list": "Diese Liste leeren",
+        "clear_list_note": "Leeren beantwortet nichts. Die Agenten warten in ihren Chats weiter.",
+        "clear_items_one": "{{count}} Eintrag entfernen",
+        "clear_items_other": "{{count}} Einträge entfernen",
+        "show_read_count": "Gelesene anzeigen ({{count}})",
         "waiting_title": "Wartet auf deine Antwort"
       }
     },

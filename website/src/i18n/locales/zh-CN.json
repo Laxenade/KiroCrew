@@ -4977,6 +4977,11 @@
         "reject_request_leads_to": "拒绝：这个请求不会运行，发起它的一方会收到你的拒绝。",
         "row_meta": "{{chat}} · {{time}}",
         "title": "等你回应",
+        "remove_item": "从这个列表移除，聊天仍在等你",
+        "clear_list": "清空这个列表",
+        "clear_list_note": "清空不会替你回答，Agent 仍在各自的聊天里等你。",
+        "clear_items_other": "移除 {{count}} 项",
+        "show_read_count": "显示已读（{{count}}）",
         "waiting_title": "等你回复"
       }
     },

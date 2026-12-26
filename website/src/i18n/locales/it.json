@@ -5161,6 +5161,13 @@
         "reject_request_leads_to": "Rifiuta: la richiesta non viene eseguita, e chi l’ha fatta viene avvisato che è stata rifiutata.",
         "row_meta": "{{chat}} · {{time}}",
         "title": "In attesa di te",
+        "remove_item": "Togli da questo elenco. La chat resta in attesa.",
+        "clear_list": "Svuota questo elenco",
+        "clear_list_note": "Svuotarlo non risponde a nulla. Gli agenti restano in attesa nelle loro chat.",
+        "clear_items_one": "Togli {{count}} elemento",
+        "clear_items_many": "Togli {{count}} di elementi",
+        "clear_items_other": "Togli {{count}} elementi",
+        "show_read_count": "Mostra lette ({{count}})",
         "waiting_title": "In attesa della tua risposta"
       }
     },

@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { refetchWhileFailed } from '../../api/queryClient'
 import { shallowEqual } from 'react-redux'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
-import { ackNotification, ackNotificationByTs, approvalMarks, deleteNotification, isJobResult, isOneShotNote, refetchFullRing, restoreHeldPriorities, rowPhase } from '../../store/notificationsSlice'
+import { ackNotification, ackNotificationByTs, approvalMarks, clearNotifications, deleteNotification, dismissInboxItems, isJobResult, isOneShotNote, refetchFullRing, restoreHeldPriorities, rowPhase } from '../../store/notificationsSlice'
 import { useSmartNotification } from '../../utils/smartNotification'
 import { useGuidePredicate } from '../../guide/guidePredicates'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { noDrafts, useCommandCenter, type CommandCenterDrafts, type DraftState } from '../../pages/chat/command-center/useCommandCenter'
 import type { Notification } from '../../types'
-import { buildInboxItems } from './notificationInboxModel'
-import { joinInboxExtras, waitKey } from './inboxBriefModel'
+import { buildInboxItems, type InboxItem } from './notificationInboxModel'
+import { dismissedNotes, dismissIdsFor, joinInboxExtras, waitKey } from './inboxBriefModel'
 
 /**
  * The bell's inbox: the list (`buildInboxItems`) and what its rows need from the
@@ -28,12 +28,14 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
   const notes = useAppSelector(s => s.notifications.items)
   const marks = useAppSelector(s => approvalMarks(s.notifications), shallowEqual)
   const slots = useAppSelector(s => s.dashboard.slots)
+  const dismissed = useAppSelector(s => s.notifications.inboxDismissed)
+  const unsettled = useAppSelector(s => s.notifications.inboxDismissedPending === true)
   // A note folded into a live item is never read here when that item leaves:
   // leaving the list (the chat closed, ran on, or the connection dropped) is
   // not an answer. The gateway settles the stored note where the answer lands
   // (the person's reply or chosen option in that chat, or a newer reply from
   // the Bot), and its ack frame reaches every device.
-  const items = useMemo(() => buildInboxItems({ attention: cc.attention, notes, marks, slots }), [cc.attention, notes, marks, slots])
+  const items = useMemo(() => unsettled ? [] : buildInboxItems({ attention: cc.attention, notes, marks, slots, dismissed }), [cc.attention, notes, marks, slots, dismissed, unsettled])
   // Each item's brief and chat context, from the gateway's own list. Read again
   // whenever the live list's membership changes, which the frames that refresh
   // the list already cause; a failed or slow read only leaves the rows without
@@ -152,8 +154,26 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
       else dispatch(ackNotificationByTs(ts))
     }, failed)
   }, [dispatch, store, answerFailed])
+  // Take items off the list without answering them, here and on every other device: the
+  // agents still wait, each in its chat. The notes they stand for are deleted.
+  const [dismissFailed, setDismissFailed] = useState(false)
+  const dismiss = useCallback(async (gone: readonly InboxItem[]) => {
+    setDismissFailed(false)
+    const ids = gone.flatMap(item => dismissIdsFor(item, slotByKey))
+    const listed = gone.flatMap(dismissedNotes)
+    try {
+      // The notes first: a note left behind by a failed clear would have no row to retry from
+      // once its wait is off the list, while a wait left behind keeps its own.
+      if (listed.length) await dispatch(clearNotifications({ listed, only: true })).unwrap()
+      if (ids.length) await dispatch(dismissInboxItems(ids)).unwrap()
+    } catch {
+      setDismissFailed(true)
+    }
+  }, [dispatch, slotByKey])
   return {
     items,
+    dismiss,
+    dismissFailed,
     // Each item's `waitKey`: the card is keyed on it, so the next wait in a chat
     // opens a new card rather than the last one's.
     keys,
@@ -166,7 +186,7 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
     markAnswered,
     answerFailed,
     wasAnswered,
-    loading: cc.loading,
+    loading: cc.loading || unsettled,
     stale: cc.stale,
     onQuestionDraftChange: cc.onQuestionDraftChange,
     onQuestionSend: cc.onQuestionSend,
@@ -179,8 +199,26 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
 
 export type NotificationInboxData = ReturnType<typeof useNotificationInbox>
 
+let published: NotificationInboxData | null = null
+const inboxReaders = new Set<() => void>()
+function publishInbox(inbox: NotificationInboxData | null) {
+  published = inbox
+  for (const read of inboxReaders) read()
+}
+const readInbox = (onChange: () => void) => { inboxReaders.add(onChange); return () => { inboxReaders.delete(onChange) } }
+
+/** The bell's inbox for a surface outside the bell; null while no bell is mounted with
+ *  Smart notification on. */
+export const useBellInbox = (): NotificationInboxData | null => useSyncExternalStore(readInbox, () => published)
+
 function InboxSource({ drafts, children }: { drafts: CommandCenterDrafts; children: (inbox: NotificationInboxData) => ReactNode }) {
   const inbox = useNotificationInbox(drafts)
+  // The Notifications page draws this same list, so the two never differ and an unsent
+  // answer that is handed back to its chat is handed back once.
+  const mine = useRef(inbox)
+  useLayoutEffect(() => { mine.current = inbox; publishInbox(inbox) }, [inbox])
+  // Another bell may have mounted before this one left: its list stays.
+  useLayoutEffect(() => () => { if (published === mine.current) publishInbox(null) }, [])
   return <>{children(inbox)}</>
 }
 

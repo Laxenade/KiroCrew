@@ -4977,6 +4977,11 @@
         "reject_request_leads_to": "却下：このリクエストは実行されず、依頼元には却下されたことが伝えられます。",
         "row_meta": "{{chat}} · {{time}}",
         "title": "あなたの対応待ち",
+        "remove_item": "この一覧から外します。チャットは待機したままです。",
+        "clear_list": "この一覧を空にする",
+        "clear_list_note": "空にしても回答はされません。エージェントは各チャットで待機し続けます。",
+        "clear_items_other": "{{count}} 件を外す",
+        "show_read_count": "既読を表示（{{count}}）",
         "waiting_title": "返信待ち"
       }
     },

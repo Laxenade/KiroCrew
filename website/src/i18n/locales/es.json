@@ -5161,6 +5161,13 @@
         "reject_request_leads_to": "Rechazar: la solicitud no se ejecuta, y a quien la pidió se le avisa de que fue rechazada.",
         "row_meta": "{{chat}} · {{time}}",
         "title": "Pendiente de ti",
+        "remove_item": "Quitar de esta lista. El chat sigue esperando.",
+        "clear_list": "Vaciar esta lista",
+        "clear_list_note": "Vaciarla no responde a nada. Los agentes siguen esperando en sus chats.",
+        "clear_items_one": "Quitar {{count}} elemento",
+        "clear_items_many": "Quitar {{count}} de elementos",
+        "clear_items_other": "Quitar {{count}} elementos",
+        "show_read_count": "Mostrar leídas ({{count}})",
         "waiting_title": "Esperando tu respuesta"
       }
     },

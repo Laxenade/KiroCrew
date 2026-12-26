@@ -4977,6 +4977,11 @@
         "reject_request_leads_to": "거부: 요청이 실행되지 않으며, 요청한 쪽에 거부되었다고 알립니다.",
         "row_meta": "{{chat}} · {{time}}",
         "title": "응답 대기 중",
+        "remove_item": "이 목록에서 뺍니다. 채팅은 계속 기다립니다.",
+        "clear_list": "이 목록 비우기",
+        "clear_list_note": "비워도 답변이 전송되지 않습니다. 에이전트는 각 채팅에서 계속 기다립니다.",
+        "clear_items_other": "{{count}}건 빼기",
+        "show_read_count": "읽은 항목 표시 ({{count}})",
         "waiting_title": "답장을 기다리는 중"
       }
     },

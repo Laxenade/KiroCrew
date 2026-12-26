@@ -5161,6 +5161,13 @@
         "reject_request_leads_to": "Rejeitar: a solicitação não é executada, e quem a pediu é avisado de que foi rejeitada.",
         "row_meta": "{{chat}} · {{time}}",
         "title": "Aguardando você",
+        "remove_item": "Tirar desta lista. A conversa continua aguardando.",
+        "clear_list": "Esvaziar esta lista",
+        "clear_list_note": "Esvaziar não responde a nada. Os agentes continuam aguardando nas conversas.",
+        "clear_items_one": "Tirar {{count}} item",
+        "clear_items_many": "Tirar {{count}} de itens",
+        "clear_items_other": "Tirar {{count}} itens",
+        "show_read_count": "Mostrar lidas ({{count}})",
         "waiting_title": "Aguardando sua resposta"
       }
     },

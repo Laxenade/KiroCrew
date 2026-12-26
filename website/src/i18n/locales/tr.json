@@ -6286,6 +6286,12 @@
         "reject_request_leads_to": "Reddet: istek çalışmaz ve isteği yapan tarafa reddedildiği bildirilir.",
         "row_meta": "{{chat}} · {{time}}",
         "title": "Sizi bekleyenler",
+        "remove_item": "Bu listeden çıkar. Sohbet beklemeye devam eder.",
+        "clear_list": "Bu listeyi temizle",
+        "clear_list_note": "Temizlemek hiçbir şeyi yanıtlamaz. Aracılar sohbetlerinde beklemeye devam eder.",
+        "clear_items_one": "{{count}} öğeyi çıkar",
+        "clear_items_other": "{{count}} öğeyi çıkar",
+        "show_read_count": "Okunanları göster ({{count}})",
         "waiting_title": "Yanıtınızı bekliyor"
       }
     },

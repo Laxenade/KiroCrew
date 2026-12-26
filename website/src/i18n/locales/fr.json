@@ -5161,6 +5161,13 @@
         "reject_request_leads_to": "Refuser : la demande ne s’exécute pas, et ce qui l’a faite apprend qu’elle a été refusée.",
         "row_meta": "{{chat}} · {{time}}",
         "title": "En attente de toi",
+        "remove_item": "Retirer de cette liste. La discussion reste en attente.",
+        "clear_list": "Vider cette liste",
+        "clear_list_note": "Vider la liste ne répond à rien. Les agents restent en attente dans leurs discussions.",
+        "clear_items_one": "Retirer {{count}} élément",
+        "clear_items_many": "Retirer {{count}} d’éléments",
+        "clear_items_other": "Retirer {{count}} éléments",
+        "show_read_count": "Afficher les notifications lues ({{count}})",
         "waiting_title": "En attente de ta réponse"
       }
     },

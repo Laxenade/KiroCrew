@@ -35,7 +35,7 @@ const ROW: Notification = {
 const NOTE: Notification = { kind: 'agent', title: 'Pick a branch', body: 'Which branch?', ts: '1700000100.5', inbox: 'waiting', slot: 's1' }
 
 /** The inbox as the bell builds it, from the store's notes alone. */
-function Harness(props: { openInbox?: ReactNode; onOpenChat?: () => void; onOpenUrl?: (url: string) => void; onHandoff?: () => void; narrow?: boolean }) {
+function Harness(props: { openInbox?: ReactNode; onOpenChat?: () => void; onOpenUrl?: (url: string) => void; onHandoff?: () => void; narrow?: boolean; dismiss?: NotificationInboxData['dismiss']; dismissFailed?: boolean }) {
   const notes = useAppSelector(s => s.notifications.items)
   const marks = useAppSelector(s => approvalMarks(s.notifications), shallowEqual)
   const slots = useAppSelector(s => s.dashboard.slots)
@@ -45,6 +45,7 @@ function Harness(props: { openInbox?: ReactNode; onOpenChat?: () => void; onOpen
     items,
     // As the gateway's read answers the owner: every note may be marked done.
     loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(items.filter(i => i.kind === 'note').map(i => [i.id, { ackable: true }])), restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false,
+    dismiss: props.dismiss ?? (async () => {}), dismissFailed: props.dismissFailed ?? false,
     settleNote: n => { void dispatch(ackNotification(n.ts)) }, settleFailed: {},
   }
   return <InboxWithCard inbox={inbox} narrow={props.narrow} openInbox={props.openInbox} onOpenChat={props.onOpenChat} onOpenUrl={props.onOpenUrl} onHandoff={props.onHandoff} />
@@ -96,10 +97,40 @@ describe('NotificationInbox: the list', () => {
     expect(first).toHaveClass('outline-accent')
     expect(second).not.toHaveClass('outline-accent')
     expect(second).not.toHaveAttribute('aria-current')
-    // The rows answer nothing: every control in the list is a row's own opener.
-    expect(within(list()).getAllByRole('button')).toEqual(toggles())
+    // The rows answer nothing: beside its opener a row only has the control that takes it off the list.
+    const dismissers = within(list()).getAllByRole('button', { name: /^(Take off this list\. The chat keeps waiting\.|Dismiss notification)$/ })
+    // Removing the approval answers nothing and says so; a note is deleted.
+    expect(dismissers.map(b => b.getAttribute('aria-label'))).toEqual(['Take off this list. The chat keeps waiting.', 'Dismiss notification'])
+    expect(within(list()).getAllByRole('button')).toEqual(toggles().flatMap((t, i) => [t, dismissers[i]]))
     expect(within(list()).queryByRole('button', { name: /^(Approve|Reject|Mark read)$/ })).toBeNull()
     expect(within(card()).getByRole('heading', { name: 'Tool approval: shell' })).toBeInTheDocument()
+  })
+
+  it('takes one item off with its own control and all of them with two presses of Clear this list, answering none', () => {
+    const dismiss = vi.fn().mockResolvedValue(undefined)
+    setup([ROW, NOTE], { dismiss })
+    fireEvent.click(within(list()).getAllByRole('button', { name: /^(Take off this list\. The chat keeps waiting\.|Dismiss notification)$/ })[1])
+    expect(dismiss.mock.calls[0][0].map((i: { id: string }) => i.id)).toEqual([toggles()[1].closest<HTMLElement>('[data-inbox-item]')!.dataset.inboxItem])
+    // The press reached the dismiss control alone: the row under it did not open.
+    expect(toggles()[0]).toHaveAttribute('aria-current', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear this list' }))
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Clear 2 items' }))
+    expect(dismiss.mock.calls[1][0]).toHaveLength(2)
+  })
+
+  it('offers no Clear this list on an empty list, and says so when a clear failed', () => {
+    setup([], { dismissFailed: true })
+    expect(screen.queryByRole('button', { name: 'Clear this list' })).toBeNull()
+    expect(screen.getByText('Some notifications could not be cleared. Try again.')).toBeInTheDocument()
+  })
+
+  it('gives the narrow card title its own full-width row under Back and Open chat', () => {
+    setup([ROW], { narrow: true })
+    fireEvent.click(toggles()[0])
+    const header = screen.getByTestId('notification-inbox-card-back').closest('header')!
+    expect(header).toHaveClass('flex-wrap')
+    expect(header.querySelector('.basis-full')).not.toBeNull()
   })
 
   it('opens a row with Enter and moves between rows with Up and Down', () => {
