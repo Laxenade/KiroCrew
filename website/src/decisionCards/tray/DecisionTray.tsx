@@ -1,6 +1,7 @@
 /**
  * The decision tray: one flat tray at the bottom of the dashboard's main area that holds
- * the owner's waiting decision cards from every Bot and chat, in the gateway's order.
+ * the owner's waiting decision cards from every Bot and chat, the newest first or last
+ * (`cardOrder`).
  *
  * Shown only while the `decision_cards` Feature Preview is on and something waits (a
  * card, an answer still leaving, a list that could not be read). The count on the left
@@ -12,10 +13,14 @@
  * flies back to the count and the count drops when it lands (`useLeaving`, `flightLayer`),
  * and one closed in the meantime says where the answer went and leaves the row as a
  * withdrawn card does. A refused card never moved. The layout and motion follow a mock the
- * maintainer approved; its numbers live in `constants.ts`. The tray minimizes in place to a
- * pill with the count.
+ * maintainer approved; its numbers live in `constants.ts`. The tray minimizes to a pill with
+ * the count, where it stands or in the corner, or to an icon in the top bar (`TrayBarIcon`,
+ * `iconFlight`). Its settings (`traySettings`) say which, and where it stands on a wide page,
+ * where it can also be dragged (`traySlide`). A swipe or an arrow key goes from an open card to
+ * the one beside it (`cardSwipe`) and never answers.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { MASK_SIDE, drawRowMask, rowMaskBox as rowMaskStyle } from './rowFade'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -27,12 +32,14 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
+import { useFocusModeOffered } from '../../hooks/useFocusMode'
+import { useIsMobile } from '../../hooks/useIsMobile'
 import { useMemberRosterViews } from '../../state/useMemberProjection'
 import { sameOpen, sameQuestion, type DecisionCard } from '../../api/decisionCards'
 import { memberSlugOf, useDecisionCards, type AnswerRefusal, type SentAnswer } from '../useDecisionCards'
 import {
   DOCK_IN_FADE_SHARE, DOCK_IN_MS, EASE_TRAY_OUT, EDGE_FADE_PX, FRONT_W, FRONT_W_NARROW, GAP, MIN_MS, NARROW_MAX, OPEN_MAX_H, OPEN_MS, OPEN_W,
-  HOLD_MS, PILL_H, ROW_BLEED_PX, SCRIM_OUT_MS, SMALL_H, SMALL_W, SMALL_W_NARROW, TRAY_BOTTOM, TRAY_CAP, TRAY_LEAVES_AFTER_LANDING_MS,
+  HOLD_MS, PILL_H, ROW_BLEED_PX, ROW_FADE_MS, SCRIM_OUT_MS, SMALL_H, SMALL_W, SMALL_W_NARROW, TRAY_BOTTOM, TRAY_CAP, TRAY_LEAVES_AFTER_LANDING_MS,
   TRAY_OUT_MS, TRAY_PAD, TRAY_SIDE, WITHDRAW_MS,
 } from './constants'
 import { DockReserve, LAST_WITHDRAW, type ReserveTiming } from './dockReserve'
@@ -49,6 +56,15 @@ import { revealScroll } from './motionFrame'
 import { TrayCard, type TrayCardParts } from './TrayCard'
 import { FaceStack, TrayCount, type Face } from './TrayCount'
 import { useLeaving, type Leaving } from './useLeaving'
+import { useBarSlot } from './barSlot'
+import { orderCards } from './cardOrder'
+import { KeySteps, keyWay, pullRow, swipeCard } from './cardSwipe'
+import { boxOf, flyIcon, still, type Box, type IconFlight } from './iconFlight'
+import { RowShift } from './rowShift'
+import { TrayBarIcon } from './TrayBarIcon'
+import { TraySettingsMenu } from './TraySettingsMenu'
+import { setTraySettings, useTraySettings, type TrayPosition } from './traySettings'
+import { ALIGN, TraySlide, dragTray, drawPin } from './traySlide'
 
 const MIN_KEY = 'kirocrew.decisionTray.minimized'
 /**
@@ -115,7 +131,10 @@ function readMinimized(): boolean {
   try { return localStorage.getItem(MIN_KEY) === '1' } catch { return false }
 }
 
-/** The row: the gateway's cards, with each answered card still where it sat. */
+/** The minimized tray's icon in the top bar, while it is there. */
+const barIconIn = (slot: HTMLElement | null) => slot?.querySelector<HTMLElement>('[data-testid=decision-bar-icon]') ?? null
+
+/** The row: the listed cards in the row's order, with each answered card still where it sat. */
 function rowOf(cards: readonly DecisionCard[], leaving: readonly { card: DecisionCard; at: number }[]): DecisionCard[] {
   const ids = new Set(cards.map(c => c.card_id))
   const out = [...cards]
@@ -131,9 +150,16 @@ export default function DecisionTray() {
   const navigate = useNavigate()
   const guardedLeave = useGuardedLeave()
   const sentRef = useRef<(s: SentAnswer) => void>(() => {})
-  const { on, cards, sending, pressed, listFailed, listStale, refusal, answer, dismissRefusal } = useDecisionCards(s => sentRef.current(s))
+  const { on, loaded, cards: listed, sending, pressed, listFailed, listStale, refusal, answer, dismissRefusal } = useDecisionCards(s => sentRef.current(s))
   const reduced = useReducedMotion()
   const narrow = useNarrow()
+  const settings = useTraySettings()
+  // Which top bar the page has is the shell's own choice; *narrow* is only how the cards are laid out.
+  const phoneBar = useIsMobile()
+  const focusOffered = useFocusModeOffered(phoneBar)
+  const barSlot = useBarSlot(phoneBar)
+  // A page with no place in its top bar (focus mode, an app that fills the window) minimizes where the tray stands.
+  const toBar = barSlot !== null && (phoneBar ?settings.minimizeToPhone === 'bar' : settings.minimizeTo === 'focus')
   const palette = useThemePalette()
   const baseId = useId()
   const [openId, setOpenId] = useState<string | null>(null)
@@ -151,8 +177,17 @@ export default function DecisionTray() {
   const [fade, setFade] = useState({ l: false, r: false })
   // The tray's width at rest: the lines over it are as wide, so their edges stand on the tray's.
   const [noticeW, setNoticeW] = useState<number>()
-  // The tray folding to the pill or back (`foldMotion`): the box it folds from, while the fold runs.
-  const fold = useRef<{ from: Size; expand: boolean } | null>(null)
+  // The tray folding to the pill or back (`foldMotion`): the box it folds from, its left edge on the page and (from the fold's first frame) from the new box's, while the fold runs.
+  const fold = useRef<{ from: Size; left: number; dx?: number; expand: boolean } | null>(null)
+  // Its way to the icon in the top bar or back (`iconFlight`): where it goes, and what left.
+  const [flying, setFlying] = useState<'bar' | 'tray' | null>(null)
+  const iconFlight = useRef<IconFlight | null>(null)
+  const takeOff = useRef<{ copy: HTMLElement; box: Box; shadow: string } | null>(null)
+  const slide = useRef(new TraySlide())
+  const shift = useRef(new RowShift())
+  const keys = useRef(new KeySteps())
+  // The answers picked and not sent, kept from card to card while one stands open.
+  const picks = useRef(new Map<string, string>())
   // The face the fold leaves, drawn going while the new one comes (`foldGhosts`).
   const ghosts = useRef(new FoldGhosts())
   const ghostHost = useRef<HTMLDivElement>(null)
@@ -184,8 +219,7 @@ export default function DecisionTray() {
   const smallW = narrow ? SMALL_W_NARROW : SMALL_W
   const rowsRef = useRef<DecisionCard[]>([])
   // The cards the gateway lists now: a card leaving the row is not one focus can land on.
-  const cardsRef = useRef(cards)
-  cardsRef.current = cards
+  const cardsRef = useRef<readonly DecisionCard[]>(listed)
   // The card the last focus inside the tray was in, so a card made inert under focus is still known as focused.
   const focusCard = useRef<string | null>(null)
   // The room the dock takes under the page (`dockReserve`): the area's content and the tray's box in it.
@@ -235,8 +269,8 @@ export default function DecisionTray() {
   // left. Once the owner has moved elsewhere (the composer, another page part) it stays there.
   const trayOwnsFocus = useCallback(() => {
     const a = document.activeElement
-    return !a || a === document.body || !!tray.current?.contains(a)
-  }, [])
+    return !a || a === document.body || !!tray.current?.contains(a) || !!barSlot?.contains(a)
+  }, [barSlot])
 
   useEffect(() => {
     const el = tray.current
@@ -283,6 +317,11 @@ export default function DecisionTray() {
   }, [t])
 
   const leave = useLeaving({ reduced, onFly, onLand })
+  // The row keeps its order while a card is open or leaving (`cardOrder`); an order that did not change is the same array.
+  const holdOrder = openId !== null || closing.size > 0 || leave.leaving.length > 0 || gone.length > 0
+  const ordered = orderCards(listed, settings.newCards, holdOrder ? rowsRef.current.map(c => c.card_id) : null)
+  const cards = ordered.length === cardsRef.current.length && ordered.every((c, i) => c === cardsRef.current[i]) ? cardsRef.current : ordered
+  cardsRef.current = cards
   // A card that left the gateway's list without an answer from here is kept in the row
   // from the very render its list arrives in, so its element never leaves and comes back.
   const prevCards = useRef<readonly DecisionCard[]>([])
@@ -345,6 +384,7 @@ export default function DecisionTray() {
   // open card's close first, holds a card open beside it, and tells this tray when it has gone.
   const leaveGone = (g: Gone) => {
     const id = g.card.card_id
+    slide.current.stop()
     leavingIds.current.add(id)
     const others = rowsRef.current.some(c => c.card_id !== id && !goneRef.current.some(x => x.card.card_id === c.card_id))
     const p = partsOf(id)
@@ -466,11 +506,25 @@ export default function DecisionTray() {
     track(driver.current.stretch(host, id, lf.H, scroll), id)
   }
 
+  // Minimized to the top bar; and the side the tray rests at (`ALIGN`): a phone's row takes the whole width.
+  const barred = minimized && toBar
+  const align = narrow ? 0.5 : minimized && !phoneBar && settings.minimizeTo === 'corner' ? 1 : ALIGN[settings.position]
+  // At another place now: it goes there from where it was drawn. Before the open effect, whose motion takes it over.
+  useLayoutEffect(() => {
+    if (!tray.current || minimized) return
+    // Where the row stood is no place to come from any more; where it stands is read once the tray is there.
+    shift.current.last = null
+    slide.current.atRest = () => { if (tray.current && strip.current && !lifted.current && motions.current.size === 0) shift.current.note(tray.current, strip.current) }
+    slide.current.arrive(tray.current, reduced)
+  }, [align, minimized, reduced])
+
   // Open, close and switch, by what `openId` says now: one motion of the whole row, which takes
   // over any motion still running from where it is drawn.
   useLayoutEffect(() => {
     const prev = lifted.current
+    if (openId === null) picks.current.clear()
     if ((prev?.id ?? null) === openId) return
+    slide.current.stop()
     // An answered card leaves by its flight, not by a close.
     if (prev && leavingOf.has(prev.id)) driver.current.drop(prev.id)
     lifted.current = null
@@ -515,13 +569,22 @@ export default function DecisionTray() {
 
   // The pill takes the row off the page, so the close above finds no row to move: the driver forgets
   // the row it drew, and the row the pill opens again starts at rest.
+  const wasMinimized = useRef(minimized)
   useLayoutEffect(() => {
-    if (minimized) driver.current.rowGone()
-  }, [minimized])
+    // With reduced motion nothing travels: what takes the tray's place only fades in, here and in the top bar.
+    if (reduced && wasMinimized.current !== minimized) trayBox.current?.animate?.([{ opacity: 0 }, { opacity: 1 }], ROW_FADE_MS)
+    wasMinimized.current = minimized
+    if (!minimized) return
+    driver.current.rowGone()
+    shift.current.last = null
+    if (tray.current) drawPin(tray.current, 0)
+  }, [minimized, reduced])
 
   // The row's cut ends fade; a vertical wheel scrolls it sideways; an open card follows its slot.
   const measure = useCallback(() => {
     const s = strip.current
+    // Its cursor is read by all in it, so the mark changes at rest, never on a motion's first frame.
+    if (motions.current.size === 0) tray.current?.toggleAttribute('data-movable', !narrow && s !== null && !lifted.current)
     if (!s) return
     // A wide row that scrolls holds a whole number of cards beside one edge fade, so at
     // its scroll end the last card sits one card gap from the end controls. A phone row
@@ -531,7 +594,8 @@ export default function DecisionTray() {
       let cap = ''
       if (!narrow) {
         const maxW = openGeometry(readPage(tr, narrow), null).trayMax
-        const fixed = tr.getBoundingClientRect().width - (box.getBoundingClientRect().width - 2 * ROW_BLEED_PX)
+        // As laid out: a tray that unfolds draws its row smaller than it is (`drawFold`).
+        const fixed = tr.offsetWidth - (box.offsetWidth - 2 * ROW_BLEED_PX)
         const room = maxW - fixed, step = smallW + rowGap
         const n = s.querySelectorAll('[data-testid=decision-card-slot]').length
         if (n * step - rowGap > room + 0.5) {
@@ -558,7 +622,10 @@ export default function DecisionTray() {
       const to = revealScroll(s.scrollLeft, r.left - s.getBoundingClientRect().left + s.scrollLeft - pad, r.width, s.clientWidth - 2 * pad, s.scrollWidth - s.clientWidth)
       if (Math.abs(to - s.scrollLeft) > 1) s.scrollTo({ left: to, behavior: reduced ? 'auto' : 'smooth' })
     }
-    if (!lf && motions.current.size === 0) setNoticeW(trayBox.current?.offsetWidth || undefined)
+    if (!lf && motions.current.size === 0) {
+      setNoticeW(trayBox.current?.offsetWidth || undefined)
+      if (tr) shift.current.note(tr, s)
+    }
     if (lf && motions.current.size === 0) {
       const p = partsOf(lf.id)
       // An open card follows the page (`openGeometry`): its width, the room above the row
@@ -585,14 +652,25 @@ export default function DecisionTray() {
     drawMask()
   }, [partsOf, smallW, narrow, reduced, rowGap, hostOf, drawMask])
   measureRef.current = measure
+  // Read before the measure below reads the row as it stands now.
+  const rowWas = shift.current.last
   useLayoutEffect(measure, [measure, rows, minimized, narrow])
+  // A card came or the order changed with the row at rest: the cards go to their new places.
+  useLayoutEffect(() => {
+    const tr = tray.current, s = strip.current
+    if (!tr || !s || lifted.current || motions.current.size > 0 || tr.dataset.dragging !== undefined) return
+    shift.current.run(rowWas, tr, s, narrow ? null : slide.current, reduced)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows])
 
   const refocusToggle = useRef(false)
   useLayoutEffect(() => {
-    if (!refocusToggle.current) return
+    // Neither toggle is drawn while the tray is on its way to or from the top bar.
+    if (!refocusToggle.current || flying || takeOff.current) return
     refocusToggle.current = false
-    if (trayOwnsFocus()) tray.current?.querySelector<HTMLElement>('[data-tray-toggle]')?.focus({ preventScroll: true })
-  }, [minimized, trayOwnsFocus])
+    const at = barred ? barSlot : tray.current
+    if (trayOwnsFocus()) at?.querySelector<HTMLElement>('[data-tray-toggle]')?.focus({ preventScroll: true })
+  }, [minimized, trayOwnsFocus, flying, barred, barSlot])
   // The area's width settles after the first layout (the sidebar, the page): the row's
   // whole-card width follows it.
   const area = useRef<HTMLElement>(null)
@@ -621,7 +699,8 @@ export default function DecisionTray() {
     const ro = new ResizeObserver(entries => {
       const e = entries[entries.length - 1]
       const h = e?.borderBoxSize?.[0]?.blockSize ?? c.getBoundingClientRect().height
-      r.measure(h, fold.current ? 'fold' : 'slide')
+      // On its way to or from the top bar the tray is drawn over the page (`iconFlight`): the room follows that, as a fold's does.
+      r.measure(h, fold.current || iconFlight.current ? 'fold' : 'slide')
     })
     ro.observe(c)
     return () => { ro.disconnect(); r.stop() }
@@ -649,7 +728,12 @@ export default function DecisionTray() {
       }
       const p = Math.abs(f.to - f.from) > 0.5 ? (f.room - f.from) / (f.to - f.from) : 1
       // Its box is the tray's layout box (the fold moves only what is drawn in it).
-      const d = foldAt(fd.from, { w: box.offsetWidth, h: box.offsetHeight }, p, f.u, fd.expand)
+      const to = { w: box.offsetWidth, h: box.offsetHeight }
+      if (fd.dx === undefined) {
+        const at = box.getBoundingClientRect()
+        fd.dx = at.width > 0 ? fd.left - at.left : (to.w - fd.from.w) / 2
+      }
+      const d = foldAt(fd.from, to, p, f.u, fd.expand, fd.dx)
       drawFold(plate, face, d)
       ghosts.current.draw(d.plate, f.u)
       // The box stands where the plate does not yet: it takes no press meant for the page under it.
@@ -680,6 +764,9 @@ export default function DecisionTray() {
   useEscapeLayer(!!openId, () => { setOpenId(null) })
 
   useEffect(() => () => {
+    slide.current.stop()
+    keys.current.stop()
+    iconFlight.current?.stop()
     driver.current.stopAll()
     for (const m of motions.current) m.stop()
     for (const f of flights.current.values()) f.cancel()
@@ -701,6 +788,64 @@ export default function DecisionTray() {
     setSize({ W: g.W, room: g.room, roomAll: g.roomAll, past: g.past })
     setOpenId(c.card_id)
     setNear(null)
+  }
+
+  // The card beside the open one, past any that is leaving, and going to it: by a swipe or a key, never with an answer.
+  const beside = (way: -1 | 1): DecisionCard | null => {
+    const stay = rows.filter(c => c.card_id === openId || (!leavingOf.has(c.card_id) && !gone.some(g => g.card.card_id === c.card_id)))
+    const i = stay.findIndex(c => c.card_id === openId)
+    return i < 0 ? null : stay[i + way] ?? null
+  }
+  const step = (way: -1 | 1) => {
+    const to = beside(way)
+    if (!to) return
+    // In this frame: the row goes on from under the finger with no frame between.
+    flushSync(() => {
+      open(to)
+      setSaid(t('decisionCards.tray_card_of', { n: rows.findIndex(c => c.card_id === to.card_id) + 1, total: rows.length }))
+    })
+  }
+  const steps = useRef({ beside, step })
+  steps.current = { beside, step }
+  useEffect(() => {
+    if (openId === null) return
+    const k = keys.current
+    const onKey = (e: KeyboardEvent) => {
+      const at = e.target as Node | null
+      if (at !== document.body && !area.current?.contains(at)) return
+      const way = keyWay(e)
+      if (!way || !steps.current.beside(way)) return
+      e.preventDefault()
+      k.ask(way, w => steps.current.step(w))
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [openId])
+  useEffect(() => { if (openId === null) keys.current.stop() }, [openId])
+
+  /** The tray goes to *to*, or back to its place, from where it is drawn. */
+  const moveTo = (to: TrayPosition | null, v?: number) => {
+    const tr = tray.current
+    if (!tr) return
+    slide.current.leave(tr, v)
+    if (!to || to === settings.position) { slide.current.arrive(tr, reduced); return }
+    setOpenId(null)
+    setTraySettings({ position: to })
+  }
+  const movable = !narrow && !minimized && openId === null
+  const onPress = (e: React.PointerEvent) => {
+    const tr = tray.current, s = strip.current
+    // A press in the settings panel comes here too: it stands elsewhere on the page, but in this tree.
+    if (!tr || !s || !tr.contains(e.target as Node)) return
+    // The row's own motion has the tray until it ends.
+    if (movable) { if (motions.current.size === 0) dragTray(tr, e.nativeEvent, slide.current, moveTo); return }
+    if (!narrow) return
+    if (openId !== null) {
+      swipeCard(e.nativeEvent, {
+        driver: driver.current, host: hostOf,
+        has: way => steps.current.beside(way) !== null, go: way => steps.current.step(way), back: m => track(m, openId),
+      })
+    } else if ((e.target as Element).closest('[data-testid=decision-tray-count]')) pullRow(e.nativeEvent, s, reduced)
   }
 
   // The card stays as it is, its answer marked as on its way, until the gateway takes it (`onSent`).
@@ -742,15 +887,37 @@ export default function DecisionTray() {
     }, to)
   }
 
+  const keepMinimized = (v: boolean) => {
+    setMinimized(v)
+    try { localStorage.setItem(MIN_KEY, v ? '1' : '0') } catch { /* private mode: the choice lasts this page */ }
+  }
+
   const minimize = (v: boolean) => {
+    const icon = barIconIn(barSlot), active = document.activeElement
     // The toggle that was pressed leaves the tree; a keyboard user's focus moves to the one that replaces it.
-    refocusToggle.current = !!tray.current?.contains(document.activeElement)
+    refocusToggle.current = !!tray.current?.contains(active) || (icon !== null && icon === active)
     setOpenId(null)
+    slide.current.stop()
     const box = trayBox.current
+    if (toBar) {
+      fold.current = null
+      ghosts.current.clear()
+      setFoldsCard(false)
+      const live = v ? box?.querySelector<HTMLElement>('[data-tray-face]') : icon, back = box?.querySelector<HTMLElement>('[data-tray-plate]')
+      if (!reduced && live && back) {
+        takeOff.current = { copy: still(live), box: boxOf(live), shadow: getComputedStyle(back).boxShadow }
+        // It leaves the bar with this commit, while the thin line beside it fades.
+        if (!v) live.style.visibility = 'hidden'
+        setFlying(v ? 'bar' : 'tray')
+      }
+      keepMinimized(v)
+      return
+    }
     // The fold starts from the box as it is drawn now (a fold taken over mid-way, from its plate).
     const plate = box?.querySelector<HTMLElement>('[data-tray-plate]')
     const from = plate?.style.height ? { w: parseFloat(plate.style.width), h: parseFloat(plate.style.height) } : box ? { w: box.offsetWidth, h: box.offsetHeight } : null
-    fold.current = !reduced && from ? { from, expand: !v } : null
+    const left = (tray.current?.getBoundingClientRect().left ?? 0) + (parseFloat(plate?.style.left ?? '') || 0)
+    fold.current = !reduced && from ? { from, left, expand: !v } : null
     // The face it shows now stays, going, while the new one comes: no frame shows an empty plate.
     const face = box?.querySelector<HTMLElement>('[data-tray-face]')
     if (fold.current && box && face && ghostHost.current) {
@@ -759,9 +926,37 @@ export default function DecisionTray() {
       window.setTimeout(() => { if (!reserve.current?.moving) { ghosts.current.clear(); setFoldsCard(false) } }, MIN_MS * 2)
       if (v && face.querySelector('[data-card-large]')) setFoldsCard(true)
     } else { ghosts.current.clear(); setFoldsCard(false) }
-    setMinimized(v)
-    try { localStorage.setItem(MIN_KEY, v ? '1' : '0') } catch { /* private mode: the choice lasts this page */ }
+    keepMinimized(v)
   }
+
+  // The tray is laid out where it goes, unseen, and so is the icon: its copy flies between them (`iconFlight`).
+  useLayoutEffect(() => {
+    if (!flying) return
+    const off = takeOff.current, box = trayBox.current, icon = barIconIn(barSlot)
+    takeOff.current = null
+    const land = () => { iconFlight.current = null; flushSync(() => setFlying(null)) }
+    const face = box?.querySelector<HTMLElement>('[data-tray-face]')
+    const other = flying === 'bar' ? icon : face
+    if (!off || !other) { iconFlight.current = null; setFlying(null); return }
+    let at = boxOf(other)
+    // Its room under the page opens with the flight, so its place is read from the area's bottom edge.
+    if (flying === 'tray') at = { ...at, top: (area.current?.getBoundingClientRect().bottom ?? window.innerHeight) - TRAY_BOTTOM - at.height }
+    iconFlight.current = flying === 'bar'
+      ? flyIcon({ face: off.copy, icon: still(other), shadow: off.shadow, tray: off.box, to: at, toBar: true, onDone: land })
+      : flyIcon({ face: still(other), icon: off.copy, shadow: off.shadow, tray: at, to: off.box, toBar: false, onDone: land })
+    // A bar that leaves the page (another page, focus mode) takes the flight with it.
+    return () => { if (!iconFlight.current) return; iconFlight.current.stop(); iconFlight.current = null; setFlying(null) }
+  }, [flying, barSlot])
+
+  // A card that comes while the tray is minimized opens it, when the settings say so. The first list a page reads is not news.
+  const seen = useRef<ReadonlySet<string> | null>(null)
+  useEffect(() => {
+    if (!loaded || flying) return
+    const now = listed.map(c => `${c.card_id}:${c.created_at ?? ''}`), was = seen.current
+    seen.current = new Set([...(was ?? []), ...now])
+    if (was && minimized && settings.expandOnNew && now.some(k => !was.has(k))) minimize(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, listed, flying])
 
   // The room under the tray goes with the tray: a failed read with no tray keeps it here.
   const trayShown = rows.length > 0 || allDone
@@ -785,20 +980,21 @@ export default function DecisionTray() {
   useLayoutEffect(drawMask)
 
   if (!on) return null
-  const shown = !trayShown && listFailed
+  // Said in the refused card while it stands open, since it covers the line over the tray.
+  const refusedHere = refusal !== null && openCardData !== null && sameQuestion(refusal.card, openCardData)
+  const notices = listFailed || (listStale && !refusal) || (refusal !== null && !refusedHere)
+  const shown = (!trayShown && listFailed) || (barred && notices)
   // A card leaving without an answer stops counting when it starts to go; the last one
   // keeps the 1 until the tray has gone with it.
   const count = rows.length > 0 ? Math.max(1, rows.length - gone.length - pending.length) : allDone ? 1 : 0
   // The row does not snap while a card moves on it: a snap would move the row under the motion.
   // On a phone the cards beside the open one are drawn as their own open faces, and a switch
   // moves the row through the cards between: those within three places of an open or closing card.
-  const faceShown = new Set<string>()
+  const faceShown = new Set<string>(), sides = narrow ? [beside(-1)?.card_id, beside(1)?.card_id] : []
   if (narrow) {
     const near = [openId, ...closing].map(id => rows.findIndex(c => c.card_id === id)).filter(i => i >= 0)
     rows.forEach((c, i) => { if (near.some(j => Math.abs(i - j) <= 3)) faceShown.add(c.card_id) })
   }
-  // Said in the refused card while it stands open, since it covers the line over the tray.
-  const refusedHere = refusal !== null && openCardData !== null && sameQuestion(refusal.card, openCardData)
   // The answered card holding its done face is still the card in front: the label and
   // the dimmed page stay until it takes off.
   const holding = leave.leaving.find(l => l.stage === 'done')?.card ?? null
@@ -843,10 +1039,10 @@ export default function DecisionTray() {
       <div
         ref={inner}
         data-testid="decision-tray-room"
-        className="relative z-[43] flex-none flex flex-col items-center gap-2 w-full"
+        className={`relative z-[43] flex-none flex flex-col gap-2 w-full ${align === 0 ? 'items-start' : align === 1 ? 'items-end' : 'items-center'}`}
         style={{ paddingLeft: TRAY_SIDE, paddingRight: TRAY_SIDE, paddingBottom: shown ? TRAY_BOTTOM : 0 }}
       >
-      {(listFailed || (listStale && !refusal) || (refusal && !refusedHere)) && (
+      {notices && (
         <div data-testid="decision-tray-notices" className="flex flex-col gap-2 w-full pointer-events-auto" style={{ width: minimized || !trayShown ? undefined : noticeW, maxWidth: `min(${TRAY_CAP}px, 100%)` }}>
           {/* No hand-off: what the page above the tray holds (a chat draft, a form) is unsaved local state. */}
           {listFailed && <div className={NOTICE_BOX}><ErrorNotice message={t('decisionCards.list_unavailable')} variant="inline" /></div>}
@@ -868,9 +1064,9 @@ export default function DecisionTray() {
             data-minimized={minimized || undefined}
             exit={reduced ? undefined : quietExit ? QUIET_EXIT : TRAY_LEAVE_EXIT}
             className="relative pointer-events-auto"
-            style={{ maxWidth: `min(${TRAY_CAP}px, 100%)`, borderRadius: minimized ? 16 : 18, marginBottom: TRAY_BOTTOM }}
+            style={{ maxWidth: `min(${TRAY_CAP}px, 100%)`, borderRadius: minimized ? 16 : 18, marginBottom: TRAY_BOTTOM, display: barred ? 'none' : undefined, visibility: flying === 'tray' ? 'hidden' : undefined }}
           >
-            <div ref={tray} className="relative" style={{ width: 'max-content', maxWidth: '100%', borderRadius: 'inherit' }}>
+            <div ref={tray} data-align={align} data-phone-row={(narrow && !minimized) || undefined} data-tray-wide={(!narrow && !minimized) || undefined} onPointerDown={onPress} className="relative" style={{ width: 'max-content', maxWidth: '100%', borderRadius: 'inherit' }}>
             <div aria-hidden data-tray-plate="" className="absolute inset-0 rounded-[inherit] bg-[color-mix(in_srgb,var(--bg-elevated)_94%,transparent)] shadow-[0_0_0_1px_var(--border),0_8px_24px_rgba(0,0,0,.12)]" />
             {/* The face a fold leaves, going (`foldGhosts`); React renders nothing in it. */}
             <div ref={ghostHost} aria-hidden data-tray-ghosts="" className="absolute inset-0 pointer-events-none" />
@@ -902,7 +1098,8 @@ export default function DecisionTray() {
                       (`rowFade`), so the tray's own plate shows there whatever its colour and
                       translucency, and a card lifted over the row is drawn whole. */}
                   {/* Laid out as the mask box is; a lifted card's ring and shadow are drawn in it, over the box (`liftShadows`). */}
-                  <div data-row-wrap="" className="relative min-w-0 flex">
+                  {/* Over the two buttons beside the row while a card stands open across them. */}
+                  <div data-row-wrap="" className={`relative min-w-0 flex ${anyLifted ? 'z-[1]' : ''}`}>
                   <div ref={rowMaskBox} data-row-mask="" className="min-w-0 flex" style={rowMaskStyle(fade, size.roomAll, narrow ? Math.ceil(viewW) : MASK_SIDE + size.past)}>
                   <div ref={rowBox} className="relative min-w-0 flex pointer-events-auto" style={{ marginLeft: -ROW_BLEED_PX, marginRight: -ROW_BLEED_PX }}>
                   <div
@@ -939,6 +1136,7 @@ export default function DecisionTray() {
                             // The card still lifted (its close starts in this commit) keeps its open face.
                             showLarge={raised || faceShown.has(c.card_id) || (near === c.card_id && stage === 'rest')}
                             raised={raised}
+                            beside={sides.includes(c.card_id)}
                             gone={!!g}
                             openW={size.W}
                             room={size.room}
@@ -948,6 +1146,8 @@ export default function DecisionTray() {
                             sending={sending.get(c.card_id) ?? l?.answerId ?? g?.answerId}
                             sent={!!l || g?.answerId !== undefined}
                             pressed={pressed(c)}
+                            picks={picks.current}
+                            rowAtRest={openId === null && closing.size === 0}
                             refused={refusedHere && c.card_id === openId ? { text: refusalText(refusal.refusal, t), onDismiss: dismissRefusal } : undefined}
                             reduced={reduced}
                             parts={p => { parts.current.set(c.card_id, p) }}
@@ -964,16 +1164,19 @@ export default function DecisionTray() {
                   </div>
                   </div>
                   </div>
-                  <div className="flex-none self-stretch flex flex-col" style={{ marginTop: -12 }}>
+                  <div className="flex-none self-stretch flex flex-col gap-1" style={{ marginTop: -12 }}>
                     <Btn
                       aria-label={t('decisionCards.minimize')}
                       data-testid="decision-tray-minimize"
                       data-tray-toggle=""
+                      data-tray-control=""
                       onClick={() => minimize(true)}
-                      className="w-[26px] h-[26px] p-0 justify-center border-0 bg-transparent text-muted hover:bg-bg-hover"
+                      // Colours only: a transition of every property holds it hidden for the frame it takes focus in.
+                      className="relative transition-colors w-[26px] h-[26px] p-0 justify-center border-0 bg-transparent text-muted hover:bg-bg-hover"
                     >
                       <Minus size={14} aria-hidden />
                     </Btn>
+                    <TraySettingsMenu settings={settings} movable={!narrow} phoneBar={phoneBar} reduced={reduced} focusOffered={focusOffered} onPosition={moveTo} />
                   </div>
                 </div>
               )}
@@ -982,6 +1185,7 @@ export default function DecisionTray() {
         )}
       </AnimatePresence>
       </div>
+      <TrayBarIcon slot={barSlot} shown={trayShown && barred} count={count} reduced={reduced} coming={flying === 'bar'} onOpen={() => minimize(false)} />
     </section>
   )
 }

@@ -6414,8 +6414,8 @@ deferred or unreadable leaves the card `sending` for the next read.
 **The dashboard.** With the preview on, one flat tray sits at the bottom of the dashboard's
 main area on every page (`website/src/decisionCards/tray/`, mounted by `DecisionTrayMount`
 in `App.tsx` under `<main>`, a lazy chunk that loads nothing while the preview is off). It
-holds the owner's open cards from every Bot and chat, in the gateway's order; a chat has no
-card list of its own. The layout and the motion follow a mock the maintainer approved, and
+holds the owner's open cards from every Bot and chat, the newest first or last
+(`cardOrder.ts`); a chat has no card list of its own. The layout and the motion follow a mock the maintainer approved, and
 every number they use lives in `tray/constants.ts`. The files split three ways: the data
 read (`useDecisionCards.ts`, the whole list, unfiltered), the tray (`DecisionTray`,
 `TrayCount`, `TrayCard`, `DoneFace`, and `DecisionCardBody.tsx` for what an open card says),
@@ -6442,12 +6442,50 @@ steps down from z 60 to 42, over the scrim (z 41), which does not dim it, and un
 wide as a whole number of cards plus one 28 px fade, so at its scroll end the last card sits
 one card gap (10 px) from the end controls, and the card the left end cuts stays inside the
 fade. On a phone (520 px or narrower) the row takes the whole room instead, because its open
-card and peeks are shares of the width. The row does not snap while a card on it moves.
+card and peeks are shares of the width. A card less than half in view is not drawn where that row
+rests; under a finger each card fades by how much of it is in view (`rowSight.ts`), the one going out
+as the next comes in, so the row is never empty. The row does not snap while a card on it moves.
 No chip counts the cards past an end. A small card shows its Bot riding the top-left edge,
-the question and the Bot's subtitle, all in one font. The tray minimizes in place to a pill
-with the faces and the count (`kirocrew.decisionTray.minimized` in the tab's storage).
+the question and the Bot's subtitle, all in one font. The tray minimizes to a pill with the
+faces and the count, or to an icon in the top bar (`kirocrew.decisionTray.minimized` in the
+browser's storage).
+
+A settings button under Minimize opens the tray's settings (`TraySettingsMenu`), kept per
+browser under `kirocrew.decisionTray.settings.v1` (`traySettings.ts`; a value that cannot be
+read is its default):
+
+- Position, on a wide page: left, center (default) or right. An empty part of the tray can also
+  be dragged (`traySlide.ts`); let go, it slides to the nearest of the three. Both draw the tray
+  by its pin, its offset from the place it rests at (`data-align`), which the row's own motions
+  take over. A phone's row always takes the whole width along the bottom.
+- Minimize to: on a wide page beside the Focus mode button (default), the bottom right corner, or
+  where the tray stands; on a phone the top bar (default), or where it stands.
+- New cards first (default) or last. While a card is open or leaving the row keeps its order, and
+  a card that comes then waits at the far end.
+- Open when a new card comes, off by default. The cards already there when a page loads are not new.
+
+A bar gives the icon a place by mounting `DecisionBarSlot` (`barSlot.tsx`) and knows nothing else
+of the tray. The icon (`TrayBarIcon`) and the thin line that sets it apart from the bar's own
+buttons are there only while the tray is minimized to the bar and a card waits. The tray flies to
+it and back as one plate over the page (`iconFlight.ts`, 380 ms), the row and the icon crossing
+over on the way. On a wide page the search box gives up the icon's room, and takes it back, on that
+same motion (`barRoom.ts`). A press opens the row, never a card. With no slot on screen (focus mode, an app
+that fills the window) the tray minimizes to the pill where it stands. In the Bots page's phone bar
+the slot measures the room between the Bot's face and the next control (`barReach`): a tap area
+stops short of the face, and with no room for the icon (a 320 px screen) the pill is used there too.
+
+On a phone a sideways finger on the open card takes the row with it (`cardSwipe.ts`,
+`RowMotion.grab`, `pull`, `letGo`). Past 30% of the way, or with a flick, the card beside opens;
+else the row goes back, and at either end it gives and comes back. An up or down scroll, a part of
+the card that scrolls sideways, and a press within 24 px of the screen's side are left alone. The
+click after a swipe is stopped, so a swipe never answers. The Left and Right keys do the same at
+any width, except on the answers and in a text field, and the live region says which card is open.
+A pick made and not sent is kept from card to card until no card is open.
+
 The tray's area is in the page's flow under the main area, so the room it takes is room the
-chat loses; that room never comes or goes in one frame (`dockReserve.ts`). When the tray
+chat loses; that room never comes or goes in one frame (`dockReserve.ts`). The chat's own height
+readings that would redraw or restyle the page on each of those frames, and are needed only at the end,
+wait until the height has stood still for 100 ms (`website/src/utils/afterQuiet.ts`). When the tray
 appears, its room grows over 260 ms (`DOCK_IN_MS`, `EASE_DOCK_IN`, an even sine) and the tray rises with the
 composer, its top on the room's top, fading in over the first 70%; when it goes, its room
 closes over 300 ms (`TRAY_OUT_MS`, `EASE_TRAY_OUT`) from the exit's first frame while the tray
@@ -6457,7 +6495,7 @@ withdraw's 220 ms from its first frame (`LAST_WITHDRAW`, on the even sine) and t
 sinks on the same progress, so no frame holds an empty room after the tray has faded. Folding to
 the pill and back (300 ms, `foldMotion.ts`), the tray's box takes its new size at once and what is
 drawn moves on the room's own frames: its plate goes from the old box to the new one, standing on
-the box's bottom edge and centred on it, its top on the room's top in every frame, and the new face
+the box's bottom edge, its left edge going from the old place to the new, its top on the room's top in every frame, and the new face
 fades in inside it (the row drawn at the plate's width, growing out of the pill, from 15% of the
 time; the pill at its own size from 20%) while the face it leaves, a still copy taken as the fold
 starts (`foldGhosts.ts`, no press, focus or accessible name), goes the other way inside the same
@@ -6484,7 +6522,7 @@ mounted while a card is open within three places of them, and each starts unseen
 Every card's open face is drawn ahead of the press (`warmFaces`): 500 ms after the tray came to rest,
 one card at an idle moment, unseen and inert, never while a card stands open; a pointer that comes over
 a card first mounts that same face at once. The press then only shows it.
-A face that stood open is dropped as it closes and drawn anew, so nothing stays picked or unfolded.
+A face that stood open is dropped as it closes and drawn anew, so nothing stays unfolded, nor picked once no card is open.
 The open face is laid out at the open width from
 the first frame and only scales, so nothing moves when the motion ends. The card has one
 title node in every state, which moves and grows between the small title's place and the

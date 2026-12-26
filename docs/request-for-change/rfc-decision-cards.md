@@ -66,7 +66,7 @@ not answered yet.
 - Answering several cards at once (a list view with one-tap or answer-all controls). That is later work.
 - Listing decision cards on a Bot's Dashboard page (the `waiting` fold) or in the notification drawer.
 - A desktop window for the cards.
-- Moving or resizing the tray.
+- Resizing the tray, or moving it on a phone, where its row takes the whole width.
 
 ## Design
 
@@ -157,8 +157,13 @@ The dashboard mounts one tray (`DecisionTrayMount` in `website/src/App.tsx`, cod
 `website/src/decisionCards/tray/`) at the bottom of the main area, on every page. It holds the owner's open cards
 from every Bot. A count on the left shows the waiting Bots and their number. A card opens in place and shows who it
 is from, the question, the answers as one choice, "Ask in chat" (the card's own chat), "Later" when the Bot gave a
-`later_send`, and Send. The tray minimizes to a pill with the count. Every number the tray's layout and motion use
-is in `website/src/decisionCards/tray/constants.ts`.
+`later_send`, and Send. A swipe on a phone, or the Left and Right keys, goes from an open card to the one beside it;
+neither ever sends an answer. The tray minimizes to a pill with the count, or to a small icon with the count in the
+top bar. Every number the tray's layout and motion share is in `website/src/decisionCards/tray/constants.ts`.
+
+The tray's settings are kept per browser (`traySettings.ts`): where it stands on a wide page (left, center or right,
+also by dragging it), where it minimizes to, whether a new card opens it again, and which end of the row a new card
+takes.
 
 `GET /api/decision-cards/{card_id}/frame` returns a card's evidence page as stored. The dashboard draws it with
 `CardPageText` (section 7). The evidence, the page and the `chart`, is on the card as it opens. A long one is folded

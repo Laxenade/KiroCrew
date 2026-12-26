@@ -29,6 +29,8 @@ export const PEEK_OUT_MS = 68
 export const ROW_FADE_MS = 150
 /** Minimize to the pill and back (`T3.min`). */
 export const MIN_MS = 300
+/** Minimize to the top bar and back: the whole height of the page, so a little longer. */
+export const TO_BAR_MS = 380
 
 // ── The done face (`doneIn`, notes §14-16) ──
 /** The open face fades out in this long after Send (`T3.colOut`). */
