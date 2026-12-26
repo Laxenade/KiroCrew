@@ -25,10 +25,12 @@ def main() -> None:
     from real_data_home import refuse_real_home
 
     refuse_real_home()
-    transcripts = Path(config_dir()) / "sessions"  # where ConversationLog writes
-    refuse_real_home(transcripts, *transcripts.rglob("*"))
     member, store, index_mode = sys.argv[1:4]
     sessions, messages = int(sys.argv[4]), int(sys.argv[5])
+    keys = [f"chat-{90000 + number}-1796000000" for number in range(sessions)]
+    if keys:
+        transcripts = Path(config_dir()) / "sessions"  # where ConversationLog writes
+        refuse_real_home(transcripts, *(p for key in keys for p in transcripts.glob(f"{key}.*")))
     cfg = KiroCrewConfig.load()
     cfg.memory_stores[store] = MemoryStoreConfig(
         owner_member_id=member, owner_member=member, memory_version=2
@@ -48,8 +50,7 @@ def main() -> None:
         ]
     rng = random.Random(7)
     log = ConversationLog()
-    for number in range(sessions):
-        key = f"chat-{90000 + number}-1796000000"
+    for key in keys:
         for turn in range(messages):
             role = "user" if turn % 2 == 0 else "assistant"
             log.append(key, role, rng.choice(texts) if texts else f"message {turn}")

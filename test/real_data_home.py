@@ -124,6 +124,15 @@ def config_save_paths() -> tuple[pathlib.Path, ...]:
     return tuple(home / leaf for home in _data_homes() for leaf in leaves)
 
 
+def _inside(target: pathlib.Path, roots: tuple[pathlib.Path, ...]) -> bool:
+    """Whether *target* resolves strictly inside one of *roots*; no when it cannot be resolved."""
+    try:
+        resolved = pathlib.Path(target).absolute().resolve()
+    except (OSError, RuntimeError):  # RuntimeError: a link loop on older Pythons
+        return False
+    return any(root in resolved.parents for root in roots)
+
+
 def refuse_real_home(*written: pathlib.Path) -> None:
     """Raise unless every path is strictly inside a permitted root (:func:`permitted_roots`).
 
@@ -132,14 +141,30 @@ def refuse_real_home(*written: pathlib.Path) -> None:
     """
     roots = permitted_roots()
     for target in written or config_save_paths():
-        try:
-            resolved = pathlib.Path(target).absolute().resolve()
-        except (OSError, RuntimeError):  # RuntimeError: a link loop on older Pythons
-            resolved = None
-        if resolved is None or not any(root in resolved.parents for root in roots):
+        if not _inside(target, roots):
             raise RuntimeError(
                 f"a test helper is about to write to {target}, outside the temp folder, "
                 "$KIROCREW_SCRATCH and every registered test folder. Point HOME, "
                 "KIROCREW_HOME and KIRO_HOME at temporary folders, or register the folder "
                 "with real_data_home.register()."
             )
+
+
+def refuse_outside_root(root: pathlib.Path, *written: pathlib.Path) -> None:
+    """For a script that writes under a *root* its caller names: raise unless ``HOME`` and
+    ``KIROCREW_HOME``, every path in *written* and what a config save writes resolve strictly
+    inside *root*, and *root* is no real home and no parent of the account's.
+
+    On Windows a run moves ``USERPROFILE`` into its root, so ``HOMEDRIVE`` + ``HOMEPATH``
+    name the account's home, as they do for the temp folder.
+    """
+    root = pathlib.Path(root).resolve()
+    for name in ("HOME", "KIROCREW_HOME"):
+        value = os.environ.get(name)
+        if not value or not _inside(pathlib.Path(value), (root,)):
+            raise RuntimeError(f"{name} ({value or 'unset'}) is not inside the root {root}")
+    if _permitting(root, temp=True) is None:
+        raise RuntimeError(f"the root {root} is a real home or holds one; name a new folder")
+    for target in (*config_save_paths(), *written):
+        if not _inside(target, (root,)):
+            raise RuntimeError(f"{target} leads outside the root {root}")

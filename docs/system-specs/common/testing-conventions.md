@@ -1716,6 +1716,9 @@ its `scratch` folder, `KIROCREW_SCRATCH_ROOT`, a file system root and a relative
 check and the write is out of scope, a hard link inside a temporary folder to a live file
 is not detected, and a data home kept inside a permitted folder counts as temporary.
 `test/test_real_data_home.py` fails a helper that writes without the call.
+A script that writes under a root its caller names (the harness probes, the nested Codex
+probe) calls `refuse_outside_root()` from the same module first: `HOME` and `KIROCREW_HOME`
+must be inside that root, and a root that is a real home, or links into one, is refused.
 
 It also carries the [Determinism contract](#determinism-contract-read-this-first)'s
 floors. Two of them act: `_kiro_crew_package_attr_floor` puts back every `kiro_crew.*`

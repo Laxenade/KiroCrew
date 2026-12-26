@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import ast
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,6 +112,147 @@ def test_seed_in_a_plain_script_refuses_the_real_home_and_writes_an_isolated_one
     assert result.returncode == 0, result.stderr
     assert "outside the temp folder" in result.stdout, result.stdout
     assert (crew / "config.json").is_file()
+
+
+# ── scripts that take the folder they write under ────────────────────────────
+
+_PROBES = "test/real_adapters/harness_probe"
+#: Script -> its arguments after the root.
+_ROOTED_SCRIPTS = {
+    f"{_PROBES}/drive.py": (),
+    f"{_PROBES}/harness_smoke.py": (),
+    f"{_PROBES}/permission_probe.py": (),
+    "test/codex_nested_sandbox/driver.py": ("no-pair", "off", "yes", "direct"),
+}
+#: Runs the script argv names, with the account's home at the folder argv[1] names.
+_AS_ACCOUNT = """
+import runpy, sys, types
+try:
+    import pwd
+    account = types.SimpleNamespace(pw_dir=sys.argv[1])
+    pwd.getpwuid = lambda uid: account
+except ImportError:
+    pass
+del sys.argv[:2]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+_SEED_ALL = """
+import drive
+drive.refuse_a_real_home()
+drive.write_spec()
+drive.seed_decoys()
+drive.seed_providers(1)
+print(*(path.relative_to(drive.ROOT).as_posix() for path in drive.SEEDED), sep="\\n")
+"""
+
+
+def _child(argv: list[str], cwd: Path, temp: Path, account: Path, home: Path, crew: Path):
+    """*argv* under this Python, from *cwd*, with *temp* as the only temp folder."""
+    root = repo_root()
+    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT", "LANG")}
+    paths = (root / "src", root / "test", root / _PROBES)
+    return subprocess.run(
+        [sys.executable, *argv],
+        capture_output=True,
+        **UTF8_TEXT,
+        cwd=cwd,
+        env={
+            **keep,
+            "PYTHONPATH": os.pathsep.join(map(str, paths)),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(temp)),
+            "USERPROFILE": str(account),
+            "HOME": str(home),
+            "KIROCREW_HOME": str(crew),
+        },
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+
+
+@pytest.fixture
+def lived_in(account) -> Path:
+    """*account* with the agent files and harness settings a script would replace."""
+    for name in (".kiro/agents/kirocrew.json", ".kiro/settings/mcp.json", ".codex/config.toml"):
+        (account / name).parent.mkdir(parents=True, exist_ok=True)
+        (account / name).write_text("mine\n")
+    return account
+
+
+@pytest.mark.parametrize("script", _ROOTED_SCRIPTS)
+@pytest.mark.parametrize("root", ["the home", "a folder of the home", "a folder of links"])
+def test_a_rooted_script_stops_before_it_writes_a_real_home(tmp_path, lived_in, script, root):
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    cwd, home, crew = lived_in, lived_in, lived_in / ".kiro" / "crew"
+    if root == "a folder of the home":
+        cwd = lived_in / "probe"
+        cwd.mkdir()
+    elif root == "a folder of links":
+        cwd, home, crew = temp, temp / "home", temp / "crew"
+        home.mkdir()
+        for name in (".kiro", ".codex"):
+            _link(home / name, lived_in / name)
+    before = _tree(lived_in), _tree(temp)
+    argv = ["-c", _AS_ACCOUNT, str(lived_in), str(repo_root() / script)]
+    if script.startswith(_PROBES):
+        argv.append("claude")
+    result = _child([*argv, ".", *_ROOTED_SCRIPTS[script]], cwd, temp, lived_in, home, crew)
+    assert (_tree(lived_in), _tree(temp)) == before
+    assert result.returncode != 0
+    refusal = "leads outside the root" if root == "a folder of links" else "not inside the root"
+    assert refusal in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_root_that_holds_the_home_is_refused_and_a_fresh_one_is_not(
+    place, monkeypatch, windows
+) -> None:
+    """On Windows the run's ``USERPROFILE`` is in its root, and is not the account's home."""
+    import real_data_home
+
+    root = place.tmp / "root"
+    if windows:
+        monkeypatch.setitem(sys.modules, "pwd", None)
+        monkeypatch.setattr(real_data_home, "_WINDOWS_HOMES", [place.home, root / "home"])
+    monkeypatch.setenv("KIROCREW_HOME", str(place.live))
+    with pytest.raises(RuntimeError, match="is a real home or holds one"):
+        real_data_home.refuse_outside_root(place.tmp, place.home / ".claude.json")
+    monkeypatch.setenv("HOME", str(root / "home"))
+    monkeypatch.setenv("KIROCREW_HOME", str(root / "crew"))
+    real_data_home.refuse_outside_root(root, root / "home" / ".claude.json")
+
+
+def test_the_probe_seeds_a_fresh_root_and_names_every_file_it_seeds(tmp_path, account) -> None:
+    """The root is not in the temp folder: a run's own ``TMPDIR`` is inside its root."""
+    root = tmp_path / "root"
+    for name in ("home", "crew", "tmp"):
+        (root / name).mkdir(parents=True)
+    argv = ["-c", _SEED_ALL, "claude", str(root)]
+    result = _child(argv, root, root / "tmp", account, root / "home", root / "crew")
+    assert result.returncode == 0, result.stderr
+    written = {name for name, content in _tree(root).items() if content is not None}
+    assert written == set(result.stdout.split())
+
+
+@pytest.mark.parametrize(("sessions", "refused"), [(0, False), (1, False), (2, True)])
+def test_the_bench_seeder_checks_only_the_transcripts_it_writes(
+    tmp_path, account, sessions, refused
+) -> None:
+    """The second transcript is a link that leads out of the temp folder."""
+    temp = tmp_path / "temp"
+    crew = temp / "crew"
+    (crew / "sessions").mkdir(parents=True)
+    (crew / "memory_stores" / "store").mkdir(parents=True)
+    with closing(sqlite3.connect(crew / "memory_stores" / "store" / "memory.db")) as conn:
+        conn.execute("CREATE TABLE memory_items (kind TEXT, text TEXT)")
+        conn.commit()
+    _link(crew / "sessions" / "chat-90001-1796000000.jsonl", account)
+    script = repo_root() / "test" / "perf" / "tool_concurrency" / "seed_home.py"
+    argv = [str(script), "builder", "store", "off", str(sessions), "1"]
+    result = _child(argv, temp, temp, account, temp / "home", crew)
+    assert (result.returncode != 0) is refused, result.stderr
+    assert ("outside the temp folder" in result.stderr) is refused, result.stderr
+    assert (crew / "config.json").exists() is not refused
 
 
 # ── the table: one write, one verdict ────────────────────────────────────────
