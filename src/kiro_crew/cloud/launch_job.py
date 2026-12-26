@@ -38,7 +38,8 @@ from typing import Callable, List, Literal, Mapping, Optional, Protocol
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir
-from kiro_crew.cloud import instance_types, launch_api_key, sizes
+from kiro_crew.cloud import iam, instance_types, launch_api_key, sizes
+from kiro_crew.cloud.aws import is_explicit_deny, is_policy_ceiling
 from kiro_crew.cloud.launch_failure_log import clip_words, failure_log_text, scrub_home
 
 # The job's state model lives in ``launch_job_model``; every name is served here too,
@@ -1640,6 +1641,12 @@ def _run_launch(
         whole = _whole_text(exc)
         if not summary and job.error != scrub_home(whole):
             _keep_detail(job, whole)
+        missing = str(getattr(exc, "missing_action", None) or "")
+        # Only an action AWS itself named: a denied boundary read can carry a fallback one.
+        denial = str(getattr(exc, "denial", "") or "")
+        named = bool(missing) and f"to perform: {missing}" in denial
+        if named and not is_explicit_deny(denial) and not is_policy_ceiling(denial):
+            job.missing_action = missing if iam.policy_covers(missing, denial) else ""
         if active is not None:
             active.state = STEP_FAILED
             active.detail = job.error

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from fnmatch import fnmatchcase
 from typing import Any
 
 from kiro_crew.cloud import aws
@@ -1124,6 +1125,26 @@ def policy_document() -> dict[str, Any]:
 def policy_json() -> str:
     """The policy as indented JSON text (what the user pastes into IAM)."""
     return json.dumps(policy_document(), indent=2)
+
+
+def policy_covers(action: str, denial: str) -> bool:
+    """True when the launcher policy allows *action* on the resource AWS's *denial* names.
+
+    A denial that names no ARN is judged by its action alone.
+    """
+    named = re.search(rf"{re.escape(action)} on resource: (?:\w+ )?\"?(arn:[^\s\"]+)", denial)
+
+    def listed(stmt: dict[str, Any], key: str, value: str) -> bool:
+        patterns = stmt.get(key, [])
+        patterns = [patterns] if isinstance(patterns, str) else patterns
+        return any(fnmatchcase(value, pattern) for pattern in patterns)
+
+    return any(
+        stmt["Effect"] == "Allow"
+        and listed(stmt, "Action", action)
+        and (named is None or listed(stmt, "Resource", named[1]))
+        for stmt in policy_document()["Statement"]
+    )
 
 
 # The AWS CLI's report of a program it could not exec, e.g.

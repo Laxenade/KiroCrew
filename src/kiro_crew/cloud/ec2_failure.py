@@ -152,4 +152,5 @@ def deploy_error(
         stderr=err,
         summary=f"cloudformation deploy failed: {plain}" if plain else "",
         detail=f"{raw}{detail}" if plain else "",
+        denial=denial,
     )
