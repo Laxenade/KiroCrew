@@ -16,6 +16,7 @@ The module's own rules (bounded period, invalidation, the size cap) are pinned b
 
 from __future__ import annotations
 
+import random
 import socket
 import sys
 import urllib.request
@@ -28,6 +29,7 @@ from test_host_pod_fake_lane import POD, _phase, _run, _state, world  # noqa: F4
 
 from kiro_crew.apps import host_pods_status_cache as cache
 from kiro_crew.apps import hosts_sdk as hosts
+from kiro_crew.cloud.host_pod_transport import parse_result
 from kiro_crew.cloud.lightsail_engine import LightsailPodTransport
 from kiro_crew.testing.wait import default_timeout, wait_until
 
@@ -48,24 +50,35 @@ class _Billed(FakeLaneTransport):
     BUSY_KEEP_SECS = LightsailPodTransport.BUSY_KEEP_SECS
     STEADY_KEEP_SECS = LightsailPodTransport.STEADY_KEEP_SECS
 
+    def __init__(self, host: Any) -> None:
+        super().__init__(host)
+        #: Runs the host refused ``port_busy``: each is retried on another port.
+        self.busy = 0
+
+    def run(self, script: str, *, timeout_secs: float) -> Any:
+        result = super().run(script, timeout_secs=timeout_secs)
+        self.busy += (parse_result(result.stdout) or {}).get("code") == "port_busy"
+        return result
+
     def counts(self) -> tuple[int, int]:
         return len(self.scripts), len(self.relays)
 
 
-def _free_receiver_port() -> int:
-    """A receiver port free on this machine now; a parallel run's random pick from the same
-    range is then unlikely to take it before the host job binds it."""
-    from kiro_crew.cloud import host_pod_transport as tr
-
-    low, high = tr.RECEIVER_PORTS
-    for port in range(low, high + 1):
+def _free_port(ports: tuple[int, int]) -> int:
+    """A port of the range *ports* free on this machine now, drawn at random so that
+    parallel runs of these tests pick different ones; a random pick from the same range is
+    then unlikely to take it before the host job binds it."""
+    low, high = ports
+    order = list(range(low, high + 1))
+    random.SystemRandom().shuffle(order)
+    for port in order:
         with socket.socket() as probe:
             try:
                 probe.bind(("127.0.0.1", port))
             except OSError:
                 continue
             return port
-    pytest.skip("no receiver port is free on this machine")
+    pytest.skip("no port of the range is free on this machine")
 
 
 def _wait_up(sdk: Any, jid: str, clock: dict) -> None:
@@ -91,7 +104,7 @@ def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) ->
 
     before = transport.counts()
     # The up's receiver port is one free here, so a parallel run rarely costs it a retry.
-    port = _free_receiver_port()
+    port = _free_port(ports)
     monkeypatch.setattr(port_mod, "RECEIVER_PORTS", (port, port))
     view = _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
     monkeypatch.setattr(port_mod, "RECEIVER_PORTS", ports)
@@ -119,7 +132,7 @@ def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) ->
     monkeypatch.setattr(
         tr, "open_browser_forward", lambda lane, port, _host: tr.open_forward(lane, port)
     )
-    before = transport.counts()
+    before, busy = transport.counts(), transport.busy
     opened = _run(sdk.pod_open(jid, POD, request={"owner": True}))
     # The link's name resolves to loopback in a browser; here it is read on 127.0.0.1.
     origin = opened["url"].split("/?", 1)[0]
@@ -129,7 +142,9 @@ def test_one_up_one_hour_of_status_and_one_open(world, tmp_path, monkeypatch) ->
         with urllib.request.urlopen(local, timeout=default_timeout()) as page:
             assert page.status == 200
     runs, sessions = (a - b for a, b in zip(transport.counts(), before))
-    assert (runs, sessions) == (2, 2), "one Open: url and handout, the pod and the token"
+    # A handout port another process holds costs one more run, as for the reads above.
+    retries = transport.busy - busy
+    assert (runs - retries, sessions) == (2, 2), "one Open: url and handout, the pod and the token"
     assert _run(sdk.pod_close(jid, POD)) == {"closed": True}
     _run(sdk.pod(jid, "down", POD))
 
@@ -156,6 +171,31 @@ def test_a_lane_without_a_period_reads_the_host_every_time(world, tmp_path) -> N
         _run(sdk.pod(jid, "status", POD))
     # One forward per read that reached the host (a busy handout port retries the run).
     assert len(transport.relays) - before == 5
+    _run(sdk.pod(jid, "down", POD))
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="the job binds over TIME_WAIT on Linux only"
+)
+def test_reads_in_a_row_on_one_handout_port(world, tmp_path, monkeypatch) -> None:  # noqa: F811
+    """A read's handout leaves its port in ``TIME_WAIT`` when it ends; the next read that
+    draws the same port binds it all the same."""
+    from kiro_crew.cloud import host_pod_transport as tr
+
+    transport = FakeLaneTransport(world.host)
+    state = _state(tmp_path, FakeLaneEngine(transport))
+    sdk = hosts.AppHostsSDK("host-app", http_app={"state": state})
+    jid = state.job_id
+    _run(sdk.pod(jid, "up", POD, checkout=str(world.work), commit=world.head))
+    wait_until(lambda: _phase(sdk, jid) in ("up", "failed"), timeout=default_timeout())
+    monkeypatch.setattr(tr, "HANDOUT_PORTS", (_free_port(tr.HANDOUT_PORTS),) * 2)
+    seen = []
+    for _ in range(3):
+        try:
+            seen.append(_run(sdk.pod(jid, "status", POD))["phase"])
+        except hosts.AppHostFailed as exc:
+            seen.append(str(exc))
+    assert seen == ["up"] * 3
     _run(sdk.pod(jid, "down", POD))
 
 
