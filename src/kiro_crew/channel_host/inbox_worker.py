@@ -215,9 +215,12 @@ async def pump(
     open_port: Callable[[], Port],
     receive: Receiver,
     idle: Callable[[Port], Awaitable[bool]],
+    *,
+    dispatch: Callable[[Port, str, Receiver], Awaitable[bool | None]] = dispatch_one,
 ) -> None:
     """Hand the rows of *address* to *receive*, one by one. With none left, *idle* waits
-    for the next look, or answers False to end this."""
+    for the next look, or answers False to end this. *dispatch* hands rows over as
+    ``worker.dispatch_one`` does, and answers as it does."""
     from kiro_crew.channel_host.boot import running_turn
 
     port: Port | None = None
@@ -230,7 +233,7 @@ async def pump(
             turn = running_turn(orch, session_key)
             if port is None:
                 port = await asyncio.to_thread(open_port)
-            left = await dispatch_one(port, address, receive)
+            left = await dispatch(port, address, receive)
             if left is None and not await idle(port):
                 return
         except Exception as exc:  # noqa: BLE001 - one inbox must not stop another

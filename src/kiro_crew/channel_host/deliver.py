@@ -378,6 +378,10 @@ def mcp_event_text(server: str, event: dict[str, Any]) -> str:
     )
 
 
+#: How the row of a turn that took several messages lists their ids (``scheduling.wake_batch``).
+TURN_IDS_SEPARATOR = "\n"
+
+
 async def _resolve_slot(state: "DashboardState", session_key: str) -> Optional["_ChatSlot"]:
     from kiro_crew.dashboard.resource_wakes import slot_key_for
 
@@ -630,10 +634,14 @@ async def deliver_to_session(
 
 
 def _holds_delivery(rows: Iterable[dict[str, Any]], delivery_id: str) -> bool:
+    """Whether a row carries *delivery_id*: as its id, or as one of a turn's ids."""
     from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
 
     metas = (row.get("meta") for row in rows)
-    return any(isinstance(m, dict) and m.get(DELIVERY_ID_META_KEY) == delivery_id for m in metas)
+    carried = (m.get(DELIVERY_ID_META_KEY) for m in metas if isinstance(m, dict))
+    return any(
+        isinstance(c, str) and delivery_id in (c, *c.split(TURN_IDS_SEPARATOR)) for c in carried
+    )
 
 
 def _row_on_disk(log: Any, key: str, delivery_id: str) -> bool:
@@ -642,11 +650,21 @@ def _row_on_disk(log: Any, key: str, delivery_id: str) -> bool:
     Its current rows only. One that rotation has moved to the archive is not found, and
     its message runs again: that needs a lost ack and a long chat in between.
     """
-    if log is None:
-        return False
-    return bool(
-        log.read_newest_first(key, lambda rows: _holds_delivery(rows, delivery_id), chained=True)
-    )
+    return delivery_id in _ids_on_disk(log, key, {delivery_id})
+
+
+def _ids_on_disk(log: Any, key: str, wanted: set[str]) -> set[str]:
+    """Which of *wanted* the saved chat *key* holds a row for, in one read. Blocking."""
+
+    def found(rows: Iterable[dict[str, Any]]) -> set[str]:
+        held: set[str] = set()
+        for row in rows:
+            held |= {i for i in wanted - held if _holds_delivery((row,), i)}
+            if held == wanted:
+                break
+        return held
+
+    return set(log.read_newest_first(key, found, chained=True)) if log is not None else set()
 
 
 async def _steer_settled(slot: Any) -> None:
