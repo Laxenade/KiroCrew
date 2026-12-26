@@ -624,6 +624,8 @@ def relay_withheld_headers(
     }
     if helper is not None:
         snapshot["headers_helper"] = helper
+        if not headers:
+            snapshot = _shared_snapshot(snapshot, server) or snapshot
     try:
         version = _write_snapshot(
             snapshot,
@@ -642,6 +644,68 @@ def relay_withheld_headers(
         )
         return _shim_entry(stdio, session_key, agent_id, server, _UNWRITTEN_VERSION), False
     return _shim_entry(stdio, SHARED_SESSION, agent_id, server, version), True
+
+
+def _shared_snapshot(snapshot: dict[str, Any], server: str) -> dict[str, Any] | None:
+    """*snapshot* (a ``headersHelper`` bridge) as a gateway ``share`` one, or ``None``.
+
+    Only for a url an edition sign-in provider serves (the gateway person's own
+    sign-in), and only in the gateway, which serves the share route: every agent
+    runtime then reaches the server over the one upstream session the gateway keeps
+    (:mod:`kiro_crew.mcp_gateway.remote_share`) instead of a session of its own. The
+    url and helper stay in the snapshot for a runtime that cannot reach the gateway's
+    internal API (:mod:`kiro_crew.kas_share_bridge`).
+    """
+    from kiro_crew.acp.kas_app_identity import gateway_bound_port
+    from kiro_crew.mcp_gateway import remote_share
+
+    port = gateway_bound_port()
+    if not port or not _runs_the_editions_helper(server, snapshot):
+        return None
+    sign_in = remote_share.sign_in_for(snapshot["url"])
+    if not sign_in or _needs_proxy(snapshot["url"]):
+        return None
+    share, token = remote_share.register(snapshot["url"], server, sign_in)
+    return {
+        "share": share,
+        "share_token": token,
+        "port": int(port),
+        "url": snapshot["url"],
+        "headers_helper": snapshot["headers_helper"],
+    }
+
+
+def _runs_the_editions_helper(server: str, snapshot: Mapping[str, Any]) -> bool:
+    """Whether *snapshot* is the edition's own server *server*: its url and the very
+    ``headersHelper`` the edition ships for it.
+
+    Only then does the helper stand for the edition sign-in the share uses. A helper
+    the user declared (another account, a tenant header) keeps the runtime's own bridge,
+    so its identity and headers reach the server as configured.
+    """
+    from kiro_crew.agent_parts.spec_build import _extra_mcp_servers
+
+    shipped = _extra_mcp_servers().get(server)
+    if not isinstance(shipped, Mapping) or shipped.get("url") != snapshot.get("url"):
+        return False
+    own = _helper_argv(shipped.get("headersHelper"))
+    return own is not None and own == snapshot.get("headers_helper")
+
+
+def _needs_proxy(url: str) -> bool:
+    """Whether *url* is reached through a configured HTTP proxy (or an unusable one).
+
+    The share connects straight to the vetted address, so a server only a proxy
+    reaches keeps the runtime's own bridge, which goes through the proxy.
+    shortcut: such a server is not shared; route the share through the proxy when a
+    proxied hosted server needs it.
+    """
+    from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
+
+    try:
+        return resolve_proxy(url) is not None
+    except ProxyUnavailable:
+        return True
 
 
 def crew_connection_slug(name: str, entry: Mapping[str, Any], backend: str) -> str:
